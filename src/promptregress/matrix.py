@@ -18,7 +18,7 @@ import yaml
 
 from promptregress.cache import ResponseCache
 from promptregress.gate import _decision_places, _fmt_vs_zero
-from promptregress.loading import strip_utf8_bom_text
+from promptregress.loading import loads_strict_yaml, strip_utf8_bom_text
 from promptregress.models import RunResult, Suite
 from promptregress.providers import Provider, provider_model_name
 from promptregress.runner import run_suite
@@ -98,7 +98,7 @@ def load_matrix(path: str | Path) -> list[MatrixConfig]:
     except UnicodeError as exc:
         raise MatrixError(f"Matrix file {matrix_path} is not valid UTF-8: {exc}") from exc
     try:
-        loaded = yaml.safe_load(text)
+        loaded = loads_strict_yaml(text)
     except yaml.YAMLError as exc:
         raise MatrixError(f"Matrix file is not valid YAML: {exc}") from exc
     raw_items = _raw_items(loaded, matrix_path)

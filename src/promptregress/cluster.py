@@ -22,6 +22,9 @@ from promptregress.models import CaseResult, PairedRow
 from promptregress.scorers import _tfidf_vectors, _tokens
 
 _HASH_DIM = 256
+# Exact TF-IDF stays dense only while the vocabulary fits in this width.
+# Larger corpora hash into the same buckets as HashEmbedder.
+_TFIDF_MAX_DIM = 256
 _DEFAULT_TERMS = 5
 _DEFAULT_MAX_ITER = 50
 _ML_EXTRA = (
@@ -75,8 +78,10 @@ class TfidfEmbedder:
     """Smoothed TF-IDF over the corpus passed to :meth:`embed`.
 
     Uses the same word tokenizer and ``log((1 + N) / (1 + df)) + 1`` IDF as
-    ``tfidf_cosine``. The vocabulary is sorted so the dense layout is
-    deterministic. Vectors are L2-normalised. A text with no tokens, or a
+    ``tfidf_cosine``. A vocabulary of at most :data:`_TFIDF_MAX_DIM` tokens
+    is sorted so the dense layout is deterministic. A larger vocabulary is
+    added into that many SHA-256 buckets, so the matrix stays linear in the
+    document count. Vectors are L2-normalised. A text with no tokens, or a
     corpus with no tokens at all, yields a zero vector of length 1 so
     downstream k-means still has a dimension.
     """
@@ -84,14 +89,23 @@ class TfidfEmbedder:
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         docs = [_tokens(text, "word", 1) for text in texts]
         sparse = _tfidf_vectors(docs)
-        vocabulary = sorted({token for vector in sparse for token in vector})
+        vocabulary = {token for vector in sparse for token in vector}
         if not vocabulary:
             return [[0.0] for _ in texts]
-        rows: list[list[float]] = []
+        if len(vocabulary) <= _TFIDF_MAX_DIM:
+            ordered = sorted(vocabulary)
+            rows: list[list[float]] = []
+            for vector in sparse:
+                dense = [float(vector.get(token, 0.0)) for token in ordered]
+                rows.append(_l2_normalize(dense))
+            return rows
+        hashed: list[list[float]] = []
         for vector in sparse:
-            dense = [float(vector.get(token, 0.0)) for token in vocabulary]
-            rows.append(_l2_normalize(dense))
-        return rows
+            buckets = [0.0] * _TFIDF_MAX_DIM
+            for token, weight in vector.items():
+                buckets[_bucket(token, _TFIDF_MAX_DIM)] += float(weight)
+            hashed.append(_l2_normalize(buckets))
+        return hashed
 
 
 class SentenceTransformerEmbedder:

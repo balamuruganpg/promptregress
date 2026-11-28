@@ -192,6 +192,9 @@ def test_matrix_file_errors(tmp_path: Path) -> None:
         "a: {provider: echo, template: '{input}'}\na: {provider: echo, template: 'other'}\n",
         encoding="utf-8",
     )
+    with pytest.raises(MatrixError, match="duplicate key"):
+        load_matrix(path)
+    path.write_text("only: {provider: echo, template: '{input}'}\n")
     with pytest.raises(MatrixError, match="at least two"):
         load_matrix(path)
     path.write_text(
@@ -334,10 +337,10 @@ def test_pricing_rejections_and_note_delta(tmp_path: Path, monkeypatch: pytest.M
     nested = tmp_path / "deep.json"
     nested.write_text("{}", encoding="utf-8")
 
-    def _too_deep(_text: str) -> object:
+    def _too_deep(_text: str, **_kwargs: object) -> object:
         raise RecursionError("maximum recursion depth exceeded")
 
-    monkeypatch.setattr("promptregress.pricing.json.loads", _too_deep)
+    monkeypatch.setattr("promptregress.loading.json.loads", _too_deep)
     with pytest.raises(PricingError, match="too deeply nested"):
         load_pricing(nested)
 

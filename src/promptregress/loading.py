@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import math
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -38,8 +39,10 @@ def load_suite(path: str | Path) -> Suite:
 
     Raises ``SuiteError`` on a missing file, an unsupported suffix, malformed
     content (including invalid UTF-8, documents nested past the parser stack,
-    and integers the JSON parser refuses), a duplicate case id, or an empty
-    suite.
+    integers the JSON parser refuses, and a repeated key in a JSON or YAML
+    object), a duplicate case id, or an empty suite. YAML merge aliases that
+    disagree on a key are rejected too. A single merge plus an explicit key
+    still uses the explicit value.
 
     Each case records ``source_line`` when the file locates it: the JSONL
     line, the CSV record's last physical line, or (for JSON and YAML) the
@@ -199,15 +202,168 @@ def _read_text(path: Path, *, backslash_escapes: bool = True, newline: str | Non
         raise SuiteError(f"Suite file {path} is not valid UTF-8: {exc}") from exc
 
 
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+class _StrictLoader(yaml.SafeLoader):
+    """Safe YAML loader that rejects duplicate keys and ambiguous merges."""
+
+
+def _construct_strict_map(loader: yaml.SafeLoader, node: yaml.Node) -> Iterator[Any]:
+    """Build a mapping, yielding the dict before its children exist.
+
+    The empty dict is published first so a cyclic anchor (``&m`` / ``*m``)
+    resolves to that object instead of recursing. Duplicate keys are
+    rejected on the explicit pairs, before ``<<`` is flattened, so a body
+    key that overrides one merge is not itself a duplicate. A merge
+    sequence, or several ``<<`` keys, is rejected when the aliases disagree
+    on a key: PyYAML would otherwise keep the first alias for ``<<: [*a, *b]``
+    and the last alias for a repeated ``<<`` key.
+    """
+    data: dict[Any, Any] = {}
+    yield data
+    _reject_duplicate_and_ambiguous_merge(loader, node)
+    # deep=False matches SafeConstructor: an alias back to this node returns
+    # the dict yielded above instead of raising a recursive-node error.
+    constructed = loader.construct_mapping(node)
+    data.update(constructed)
+
+
+def _reject_duplicate_and_ambiguous_merge(loader: yaml.SafeLoader, node: yaml.Node) -> None:
+    if not isinstance(node, yaml.MappingNode):
+        return
+    seen: set[Any] = set()
+    merge_nodes: list[yaml.Node] = []
+    for key_node, value_node in node.value:
+        if key_node.tag == _MERGE_TAG:
+            merge_nodes.append(value_node)
+            continue
+        key = loader.construct_object(key_node, deep=True)
+        try:
+            duplicate = key in seen
+        except TypeError:
+            return
+        if duplicate:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                f"duplicate key {key!r}",
+                key_node.start_mark,
+            )
+        seen.add(key)
+    _reject_ambiguous_merges(loader, node, merge_nodes)
+
+
+def _reject_ambiguous_merges(
+    loader: yaml.SafeLoader,
+    node: yaml.MappingNode,
+    merge_nodes: list[yaml.Node],
+) -> None:
+    sequence = any(isinstance(item, yaml.SequenceNode) for item in merge_nodes)
+    if len(merge_nodes) <= 1 and not sequence:
+        return
+    sources = _merge_source_dicts(loader, merge_nodes)
+    if sources is None or len(sources) < 2:
+        return
+    merged: dict[Any, Any] = {}
+    for source in sources:
+        for key, value in source.items():
+            try:
+                conflict = key in merged and merged[key] != value
+            except RecursionError:
+                raise
+            except TypeError:
+                return
+            if conflict:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    f"ambiguous YAML merge: aliases disagree on key {key!r}",
+                    node.start_mark,
+                )
+            if key not in merged:
+                merged[key] = value
+
+
+def _constructed_merge(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
+    """The mapping a merge alias names, or ``None`` when it is cyclic.
+
+    A cyclic alias is left to ``construct_mapping``, which already accepts
+    the same anchor ``safe_load`` accepts. Returning ``None`` skips the
+    disagreement check for that merge instead of raising a second error.
+    """
+    try:
+        return loader.construct_object(node, deep=True)
+    except yaml.constructor.ConstructorError as exc:
+        if "recursive" in str(exc):
+            return None
+        raise
+
+
+def _merge_source_dicts(
+    loader: yaml.SafeLoader,
+    merge_nodes: list[yaml.Node],
+) -> list[dict[Any, Any]] | None:
+    """Resolved mappings named by ``<<``, or ``None`` to let PyYAML report a bad merge."""
+    sources: list[dict[Any, Any]] = []
+    for merge_node in merge_nodes:
+        if isinstance(merge_node, yaml.MappingNode):
+            constructed = _constructed_merge(loader, merge_node)
+            if not isinstance(constructed, dict):
+                return None
+            sources.append(constructed)
+            continue
+        if not isinstance(merge_node, yaml.SequenceNode):
+            return None
+        for sub in merge_node.value:
+            if not isinstance(sub, yaml.MappingNode):
+                return None
+            constructed = _constructed_merge(loader, sub)
+            if not isinstance(constructed, dict):
+                return None
+            sources.append(constructed)
+    return sources
+
+
+_StrictLoader.add_constructor("tag:yaml.org,2002:map", _construct_strict_map)
+
+
+def _strict_object_pairs(pairs: list[tuple[Any, Any]]) -> dict[Any, Any]:
+    mapping: dict[Any, Any] = {}
+    for key, value in pairs:
+        if key in mapping:
+            raise ValueError(f"duplicate key {key!r}")
+        mapping[key] = value
+    return mapping
+
+
+def loads_strict_json(text: str) -> Any:
+    """Parse JSON, rejecting a repeated object key instead of keeping the last."""
+    return json.loads(text, object_pairs_hook=_strict_object_pairs)
+
+
+def loads_strict_yaml(text: str) -> Any:
+    """Parse one YAML document, rejecting duplicate keys and ambiguous merges.
+
+    Non-conflicting merges and a single ``<<`` overridden by a later key
+    match ``yaml.safe_load``. An empty document is ``None``.
+    """
+    loader = _StrictLoader(text)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
 def _load_json(path: Path) -> Suite:
     text = _read_text(path)
     try:
-        data = json.loads(text)
+        data = loads_strict_json(text)
     except RecursionError as exc:
         raise SuiteError(f"Malformed JSON in {path}: document is too deeply nested") from exc
     except ValueError as exc:
-        # JSONDecodeError, and ValueError when an integer exceeds the
-        # interpreter's string-digit limit.
+        # JSONDecodeError, a duplicate key, and ValueError when an integer
+        # exceeds the interpreter's string-digit limit.
         raise SuiteError(f"Malformed JSON in {path}: {exc}") from exc
     suite = suite_from_mapping(data, default_name=path.stem)
     # Same compose-mark attachment as YAML: a regex scan of the raw text
@@ -219,7 +375,7 @@ def _load_json(path: Path) -> Suite:
 def _load_yaml(path: Path) -> Suite:
     text = _read_text(path)
     try:
-        data = yaml.safe_load(text)
+        data = loads_strict_yaml(text)
     except RecursionError as exc:
         raise SuiteError(f"Malformed YAML in {path}: document is too deeply nested") from exc
     except yaml.YAMLError as exc:
@@ -242,7 +398,7 @@ def _load_jsonl(path: Path) -> Suite:
         if not line.strip():
             continue
         try:
-            raw = json.loads(line)
+            raw = loads_strict_json(line)
         except RecursionError as exc:
             raise SuiteError(
                 f"Malformed JSONL in {path} at line {line_number}: document is too deeply nested"
@@ -395,7 +551,8 @@ def _compose_case_id_lines(root: object) -> list[int | None] | None:
     if not isinstance(root, yaml.MappingNode):
         return None
     cases_node: object | None = None
-    # Last ``cases`` key wins, matching ``json.loads`` / ``safe_load``.
+    # Duplicate keys are rejected before this scan. The last mark is kept
+    # only as a defensive match to a last-wins parse.
     for key, value in root.value:
         if isinstance(key, yaml.ScalarNode) and key.value == "cases":
             cases_node = value
@@ -407,7 +564,8 @@ def _compose_case_id_lines(root: object) -> list[int | None] | None:
             lines.append(None)
             continue
         found: int | None = None
-        # Last ``id`` key wins, matching ``json.loads`` / ``safe_load``.
+        # Duplicate keys are rejected before this scan. The last mark is kept
+        # only as a defensive match to a last-wins parse.
         for key, _value in case_node.value:
             if isinstance(key, yaml.ScalarNode) and key.value == "id":
                 found = key.start_mark.line + 1

@@ -60,6 +60,10 @@ _NOTES = [
     "L2 penalty pulls discrimination toward 1. Abilities are recentered to mean 0.",
     "Difficulty is clipped to [-6, 6]. All-correct and all-wrong items have no finite MLE.",
 ]
+_UNINFORMATIVE_ABILITY = (
+    "Ability estimates are uninformative: every model has the same responses. "
+    "The table does not rank those models."
+)
 
 
 @dataclass(frozen=True)
@@ -79,7 +83,9 @@ class ModelAbility:
     """Fitted ability. ``rank`` 1 is the highest theta.
 
     Equal thetas break ties by model name, ascending, and still receive
-    distinct ranks so the table has a total order.
+    distinct ranks so the table has a total order. When every model gave
+    the same responses, every rank is 1 and the fit says the table is
+    uninformative.
     """
 
     model: str
@@ -218,6 +224,25 @@ def response_matrix(
     return names, case_ids, matrix, notes
 
 
+def _responses_identical(rows: Sequence[Sequence[float]]) -> bool:
+    """True when at least two models share one response row."""
+    if len(rows) < 2:
+        return False
+    first = rows[0]
+    return all(_same_response(row, first) for row in rows[1:])
+
+
+def _same_response(left: Sequence[float], right: Sequence[float]) -> bool:
+    if len(left) != len(right):
+        return False
+    return all(item == other for item, other in zip(left, right, strict=True))
+
+
+def _ability_ranks_uninformative(abilities: Sequence[ModelAbility]) -> bool:
+    """True when more than one model was given rank 1 and no other rank."""
+    return len(abilities) > 1 and all(item.rank == 1 for item in abilities)
+
+
 def fit_2pl(
     matrix: Sequence[Sequence[float]],
     *,
@@ -304,14 +329,19 @@ def fit_2pl(
         )
         for index in range(n_cases)
     ]
-    order = sorted(
-        range(n_models),
-        key=lambda index: (-ability[index], model_names[index]),
-    )
-    abilities = [
-        ModelAbility(model=model_names[index], theta=ability[index], rank=rank)
-        for rank, index in enumerate(order, start=1)
-    ]
+    if _responses_identical(rows):
+        abilities = [ModelAbility(model=name, theta=0.0, rank=1) for name in sorted(model_names)]
+        details = [*_NOTES, _UNINFORMATIVE_ABILITY]
+    else:
+        order = sorted(
+            range(n_models),
+            key=lambda index: (-ability[index], model_names[index]),
+        )
+        abilities = [
+            ModelAbility(model=model_names[index], theta=ability[index], rank=rank)
+            for rank, index in enumerate(order, start=1)
+        ]
+        details = list(_NOTES)
     return IRTResult(
         cases=cases,
         abilities=abilities,
@@ -322,7 +352,7 @@ def fit_2pl(
         min_discrimination=min_a,
         hard_threshold=hard,
         easy_threshold=easy,
-        details=list(_NOTES),
+        details=details,
     )
 
 
@@ -404,9 +434,15 @@ def format_irt(result: IRTResult) -> str:
         f"iterations={result.iterations}",
         f"seed={result.seed}",
         "",
-        "| rank | model | theta |",
-        "| ---: | --- | ---: |",
     ]
+    if _ability_ranks_uninformative(result.abilities):
+        lines.append("abilities=uninformative")
+    lines.extend(
+        [
+            "| rank | model | theta |",
+            "| ---: | --- | ---: |",
+        ]
+    )
     for ability in result.abilities:
         lines.append(f"| {ability.rank} | {ability.model} | {ability.theta:.6f} |")
     lines.extend(

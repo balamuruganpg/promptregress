@@ -50,11 +50,14 @@ when the finding is about the file), the severity, and the message.
 process exits 1 when any finding is an error. Warnings alone exit 0.
 """
 
+import heapq
 import json
 import math
+from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from itertools import combinations
 from pathlib import Path
 from typing import Literal
 
@@ -280,6 +283,8 @@ NEAR_ZERO_DISCRIMINATION = 0.15
 STRONG_NEGATIVE_POINT_BISERIAL = -0.2
 # Pass/fail vectors with at most this many disagreements are one redundant pair.
 MAX_REDUNDANT_DISAGREEMENTS = 1
+# The text and JSON list at most this many pairs. The count is still the true number.
+MAX_LISTED_REDUNDANT_PAIRS = 1024
 # The audit calls ``fit_runs`` with this seed. It is the project IRT default.
 AUDIT_SEED = 13
 AUDIT_RESPONSE = "passed"
@@ -395,6 +400,7 @@ class SuiteAuditReport:
     duplicates_ignored: tuple[IgnoredConfig, ...]
     seed: int
     iterations: int
+    redundant_pair_count: int = 0
     note: str = SUITE_AUDIT_NOTE
 
     @property
@@ -485,13 +491,19 @@ def format_suite_audit(report: SuiteAuditReport) -> str:
         f"max_redundant_disagreements={MAX_REDUNDANT_DISAGREEMENTS}",
         f"non_discriminating={len(report.cases_with('non_discriminating'))}",
         f"misfit={len(report.cases_with('misfit'))}",
-        f"redundant_pairs={len(report.redundant_pairs)}",
-        f"dead={len(report.cases_with('dead'))}",
-        f"duplicates_ignored={len(report.duplicates_ignored)}",
-        f"note={_cell(report.note)}",
-        "",
-        "comparisons:",
+        f"redundant_pairs={report.redundant_pair_count}",
     ]
+    if report.redundant_pair_count != len(report.redundant_pairs):
+        lines.append(f"redundant_pairs_listed={len(report.redundant_pairs)}")
+    lines.extend(
+        [
+            f"dead={len(report.cases_with('dead'))}",
+            f"duplicates_ignored={len(report.duplicates_ignored)}",
+            f"note={_cell(report.note)}",
+            "",
+            "comparisons:",
+        ]
+    )
     if report.comparison_paths:
         lines.extend(f"- {_cell(path)}" for path in report.comparison_paths)
     else:
@@ -540,9 +552,11 @@ def format_suite_audit(report: SuiteAuditReport) -> str:
             f"{case.difficulty:.6f} | {_optional(case.point_biserial)} | "
             f"{case.n_pass} | {flags} |"
         )
+    lines.append("")
+    if _abilities_uninformative(report.config_fits):
+        lines.append("abilities=uninformative")
     lines.extend(
         [
-            "",
             "| rank | config | theta | total_score |",
             "| ---: | --- | ---: | ---: |",
         ]
@@ -591,6 +605,7 @@ def suite_audit_to_dict(report: SuiteAuditReport) -> dict[str, object]:
             {"case_id": case.case_id, "point_biserial": case.point_biserial}
             for case in report.cases_with("misfit")
         ],
+        "redundant_pair_count": report.redundant_pair_count,
         "redundant_pairs": [
             {
                 "case_a": pair.case_a,
@@ -599,6 +614,7 @@ def suite_audit_to_dict(report: SuiteAuditReport) -> dict[str, object]:
             }
             for pair in report.redundant_pairs
         ],
+        "abilities_informative": not _abilities_uninformative(report.config_fits),
         "dead": [
             {"case_id": case.case_id, "passed": case.n_pass > 0}
             for case in report.cases_with("dead")
@@ -629,6 +645,81 @@ def _case_to_dict(case: AuditedCase) -> dict[str, object]:
     }
 
 
+def _abilities_uninformative(fits: Sequence[ConfigFit]) -> bool:
+    """True when every model shares rank 1, so the table is not an ordering."""
+    return len(fits) > 1 and all(fit.rank == 1 for fit in fits)
+
+
+def _redundant_pairs(
+    case_ids: Sequence[str],
+    pass_columns: Sequence[Sequence[int]],
+) -> tuple[list[RedundantPair], int, set[str]]:
+    """Count redundant pairs from pass-bit signatures and list at most the cap.
+
+    Cases that share a signature disagree nowhere. Signatures one bit apart
+    disagree once, which is the ``MAX_REDUNDANT_DISAGREEMENTS`` limit. The
+    returned list is the same case-index order as a full pair scan, stopped
+    at :data:`MAX_LISTED_REDUNDANT_PAIRS`. The count is the true number.
+    """
+    n_cases = len(case_ids)
+    signatures = [tuple(column[index] for column in pass_columns) for index in range(n_cases)]
+    groups: dict[tuple[int, ...], list[int]] = {}
+    for index, signature in enumerate(signatures):
+        groups.setdefault(signature, []).append(index)
+    limit = MAX_REDUNDANT_DISAGREEMENTS
+    n_bits = len(pass_columns)
+    neighbor_of: dict[tuple[int, ...], list[tuple[tuple[int, ...], int]]] = {
+        signature: [] for signature in groups
+    }
+    between = 0
+    if isinstance(limit, int) and not isinstance(limit, bool) and limit >= 1 and n_bits:
+        for signature in groups:
+            for distance in range(1, limit + 1):
+                for bits in combinations(range(n_bits), distance):
+                    flipped = list(signature)
+                    for bit in bits:
+                        flipped[bit] = 1 - flipped[bit]
+                    other = tuple(flipped)
+                    if other not in groups:
+                        continue
+                    neighbor_of[signature].append((other, distance))
+                    if signature < other:
+                        between += len(groups[signature]) * len(groups[other])
+    within = 0
+    redundant_indexes: set[int] = set()
+    for signature, members in groups.items():
+        size = len(members)
+        if size >= 2:
+            within += size * (size - 1) // 2
+            redundant_indexes.update(members)
+        if neighbor_of[signature]:
+            redundant_indexes.update(members)
+    count = within + between
+    cap = MAX_LISTED_REDUNDANT_PAIRS
+    listed: list[RedundantPair] = []
+    if count > 0 and isinstance(cap, int) and not isinstance(cap, bool) and cap > 0:
+        for left in range(n_cases):
+            if len(listed) >= cap:
+                break
+            signature = signatures[left]
+            streams: list[tuple[list[int], int]] = [(groups[signature], 0)]
+            streams.extend((groups[other], distance) for other, distance in neighbor_of[signature])
+            heap: list[tuple[int, int, int]] = []
+            for stream_id, (indexes, _distance) in enumerate(streams):
+                position = bisect_right(indexes, left)
+                if position < len(indexes):
+                    heapq.heappush(heap, (indexes[position], stream_id, position))
+            while heap and len(listed) < cap:
+                right, stream_id, position = heapq.heappop(heap)
+                indexes, distance = streams[stream_id]
+                listed.append(RedundantPair(case_ids[left], case_ids[right], distance))
+                next_position = position + 1
+                if next_position < len(indexes):
+                    heapq.heappush(heap, (indexes[next_position], stream_id, next_position))
+    redundant_ids = {case_ids[index] for index in redundant_indexes}
+    return listed, count, redundant_ids
+
+
 def _audit(
     entries: Sequence[tuple[RunResult, str]],
     *,
@@ -656,16 +747,8 @@ def _audit(
     by_model = {item.model: item for item in outcome.abilities}
     pass_columns = [tuple(1 if result.passed else 0 for result in run.results) for run in aligned]
     cases: list[AuditedCase] = []
-    pairs: list[RedundantPair] = []
-    redundant_ids: set[str] = set()
     case_ids = [result.case_id for result in aligned[0].results]
-    for left in range(len(case_ids)):
-        for right in range(left + 1, len(case_ids)):
-            disagreements = sum(column[left] != column[right] for column in pass_columns)
-            if disagreements <= MAX_REDUNDANT_DISAGREEMENTS:
-                pairs.append(RedundantPair(case_ids[left], case_ids[right], disagreements))
-                redundant_ids.add(case_ids[left])
-                redundant_ids.add(case_ids[right])
+    pairs, pair_count, redundant_ids = _redundant_pairs(case_ids, pass_columns)
     for index, case_id in enumerate(case_ids):
         item = by_case[case_id]
         if not math.isfinite(item.a) or not math.isfinite(item.b):
@@ -718,6 +801,7 @@ def _audit(
         duplicates_ignored=tuple(ignored),
         seed=outcome.seed,
         iterations=outcome.iterations,
+        redundant_pair_count=pair_count,
     )
 
 

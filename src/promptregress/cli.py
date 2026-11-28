@@ -22,6 +22,8 @@ from promptregress.audit import (
 )
 from promptregress.baseline import (
     _NAME,
+    baseline_path,
+    baselines_dir,
     delete_baseline,
     ensure_baseline_matches,
     format_baseline_table,
@@ -58,6 +60,7 @@ from promptregress.flaky import analyze_baselines, failing_cases, flaky_to_dict,
 from promptregress.gate import GateVerdict, evaluate_gate, evaluate_run_budgets
 from promptregress.history import (
     append_history,
+    default_history_path,
     format_history_table,
     format_trend,
     load_history,
@@ -1505,6 +1508,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
     provider = _build_provider(args)
     cache = _cache_from_args(args)
     prices = _pricing_from_args(args)
+    run_sources: list[tuple[str, object]] = [("--suite", args.suite)]
+    if getattr(args, "pricing", None):
+        run_sources.append(("--pricing", args.pricing))
+    _refuse_output_path("--out", args.out, run_sources)
+    _refuse_output_path("--junit-xml", args.junit_xml, run_sources)
     result = _attach_cost(
         run_suite(
             suite,
@@ -1644,13 +1652,18 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             embedder=embedder,
             seed=int(args.seed),
         )
+    compare_sources: list[tuple[str, object]] = [("--suite", args.suite)]
+    if getattr(args, "pricing", None):
+        compare_sources.append(("--pricing", args.pricing))
+    if stored is not None and stored_name is not None:
+        compare_sources.append(("--baseline-name", baseline_path(stored_name)))
     for flag, out_path in (
         ("--report-json", args.report_json),
         ("--report-md", args.report_md),
         ("--report-html", args.report_html),
+        ("--junit-xml", args.junit_xml),
     ):
-        if out_path and paths_same_file(str(out_path), str(args.suite)):
-            raise ValueError(f"{flag} must be a different path from --suite")
+        _refuse_output_path(flag, out_path, compare_sources)
     if args.report_json:
         write_json(
             comparison,
@@ -1705,6 +1718,12 @@ def _cmd_compare(args: argparse.Namespace) -> int:
 def _cmd_matrix(args: argparse.Namespace) -> int:
     suite = load_suite(str(args.suite))
     configs = load_matrix(str(args.matrix))
+    matrix_sources: list[tuple[str, object]] = [
+        ("--suite", args.suite),
+        ("the matrix file", args.matrix),
+    ]
+    _refuse_output_path("--report-json", args.report_json, matrix_sources)
+    _refuse_output_path("--report-md", args.report_md, matrix_sources)
     entries = [(config, _provider_for_matrix(config, args)) for config in configs]
     result = run_matrix(
         suite,
@@ -1726,6 +1745,7 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
 
 def _cmd_ablate(args: argparse.Namespace) -> int:
     suite = load_suite(str(args.suite))
+    _refuse_output_path("--out", args.out, [("--suite", args.suite)])
     provider = _build_provider(args)
     report = ablate(
         suite,
@@ -1772,6 +1792,13 @@ def _cmd_flaky(args: argparse.Namespace) -> int:
     report = analyze_baselines(suite_name, warnings=warnings)
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
+    if args.out and baselines_dir().is_dir():
+        stored = sorted(baselines_dir().glob("*.json"))
+        _refuse_output_path(
+            "--out",
+            args.out,
+            [("the stored baselines", path) for path in stored],
+        )
     print(format_flaky(report), end="")
     if args.out:
         _write_json(str(args.out), flaky_to_dict(report))
@@ -1840,6 +1867,12 @@ def _cmd_audit(args: argparse.Namespace) -> int:
             f"Comparison reports: {matched}. Other paths: {others}."
         )
     if all(comparisons):
+        if args.out:
+            _refuse_output_path(
+                "--out",
+                args.out,
+                [("the input reports", path) for path in paths],
+            )
         report = audit_comparison_files(paths)
         payload = suite_audit_to_dict(report)
         if args.out:
@@ -1871,6 +1904,7 @@ def _cmd_history(args: argparse.Namespace) -> int:
 
 
 def _cmd_changepoint(args: argparse.Namespace) -> int:
+    _refuse_output_path("--out", args.out, [("the history file", _history_file(args))])
     records, notes = load_history(None if args.file is None else str(args.file))
     for note in notes:
         print(f"warning: {note}", file=sys.stderr)
@@ -1890,6 +1924,7 @@ def _cmd_changepoint(args: argparse.Namespace) -> int:
 
 
 def _cmd_trend(args: argparse.Namespace) -> int:
+    _refuse_output_path("--out", args.out, [("the history file", _history_file(args))])
     records, notes = load_history(None if args.file is None else str(args.file))
     for note in notes:
         print(f"warning: {note}", file=sys.stderr)
@@ -1905,6 +1940,7 @@ def _cmd_trend(args: argparse.Namespace) -> int:
 
 def _cmd_calibrate(args: argparse.Namespace) -> int:
     examples = load_calibration_jsonl(str(args.data))
+    _refuse_output_path("--out", args.out, [("--data", args.data)])
     judge = _build_judge(args)
     report = calibrate_examples(
         examples,
@@ -1950,6 +1986,12 @@ def _cmd_select(args: argparse.Namespace) -> int:
 
 
 def _cmd_risk(args: argparse.Namespace) -> int:
+    risk_sources: list[tuple[str, object]] = [
+        ("the input comparisons", path) for path in args.comparisons
+    ]
+    if args.target is not None:
+        risk_sources.append(("--target", args.target))
+    _refuse_output_path("--out", args.out, risk_sources)
     comparisons = [load_comparison(str(path)) for path in args.comparisons]
     target = None if args.target is None else load_comparison(str(args.target))
     top = args.top
@@ -2008,6 +2050,11 @@ def _cmd_synth(args: argparse.Namespace) -> int:
 
 def _cmd_irt(args: argparse.Namespace) -> int:
     runs = [load_run_report(str(path)) for path in args.reports]
+    _refuse_output_path(
+        "--out",
+        args.out,
+        [("the input reports", path) for path in args.reports],
+    )
     result = fit_runs(
         runs,
         response=str(args.response),
@@ -2039,6 +2086,8 @@ def _cmd_power(args: argparse.Namespace) -> int:
         raise ValueError("power requires --effect or --from-report")
     if args.effect is not None and args.from_report is not None:
         raise ValueError("pass only one of --effect and --from-report")
+    if args.from_report is not None:
+        _refuse_output_path("--out", args.out, [("--from-report", args.from_report)])
     alpha = float(args.alpha)
     achieved = None
     observed = None
@@ -2276,6 +2325,37 @@ def _write_history(record: dict[str, Any]) -> None:
         append_history(record)
     except Exception as exc:
         print(f"warning: could not write run history ({exc})", file=sys.stderr)
+
+
+def _history_file(args: argparse.Namespace) -> str:
+    if args.file is not None:
+        return str(args.file)
+    return str(default_history_path())
+
+
+def _refuse_output_path(
+    flag: str,
+    output: object,
+    sources: list[tuple[str, object]],
+) -> None:
+    """Refuse an output path that names a file this command read.
+
+    Symlinks and hard links count. ``ValueError`` makes the CLI exit 2
+    before the write. ``None`` and ``""`` are not paths.
+    """
+    if output is None:
+        return
+    text = str(output)
+    if text == "":
+        return
+    for label, source in sources:
+        if source is None:
+            continue
+        source_text = str(source)
+        if source_text == "":
+            continue
+        if paths_same_file(text, source_text):
+            raise ValueError(f"{flag} must be a different path from {label}")
 
 
 def _write_json(path: str, payload: object) -> None:

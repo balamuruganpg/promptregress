@@ -1,6 +1,7 @@
 """Pass/fail gate for a paired comparison. The exit code in CI comes from this."""
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from promptregress.models import Comparison, RunResult
@@ -305,6 +306,33 @@ def _fmt_at(value: float, places: int) -> str:
 def _fmt_vs_zero(value: float) -> str:
     """Format a number with enough decimal places to distinguish it from zero."""
     return _fmt_at(value, _decision_places(value, 0.0))
+
+
+def _column_places(values: Sequence[float]) -> int:
+    """Places that keep every finite value distinct from the others and from zero.
+
+    Six places is the default, matching a single :func:`_fmt_vs_zero` call.
+    The column uses more when any value would print like zero, or when two
+    values in the column would print as the same numeral.
+    """
+    finite: list[float] = []
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        number = float(value)
+        if math.isfinite(number):
+            finite.append(number)
+    if not finite:
+        return 6
+    places = 6
+    ordered = sorted(set(finite))
+    for value in ordered:
+        places = max(places, _decision_places(value, 0.0))
+    previous = ordered[0]
+    for value in ordered[1:]:
+        places = max(places, _decision_places(previous, value))
+        previous = value
+    return places
 
 
 def _fmt_pair(left: float, right: float) -> tuple[str, str]:

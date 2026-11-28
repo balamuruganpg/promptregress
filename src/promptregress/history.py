@@ -10,7 +10,9 @@ own exit code.
 single file with an inline SVG polyline and no external assets. The ASCII
 sparkline maps a score in ``[0, 1]`` onto eight blocks, low to high. Scores
 outside that range are clamped. The scale is absolute, so a flat 1.0 is a
-row of full blocks rather than a rescaled wiggle.
+row of full blocks rather than a rescaled wiggle. The numeric ``mean_score``
+column and the HTML table add digits when two scores, or a score and zero,
+would otherwise print as the same numeral.
 
 Stored metrics are typed. ``mean_score``, ``mean_diff``, and
 ``pairwise_win_rate`` print only when they are an int or a float and not a
@@ -35,7 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TypeGuard
 
-from promptregress.gate import _fmt_vs_zero
+from promptregress.gate import _column_places, _fmt_at, _fmt_vs_zero
 from promptregress.junit_xml import strip_unpaired_surrogates
 from promptregress.loading import strip_utf8_bom_text
 from promptregress.models import Comparison, RunResult
@@ -216,12 +218,13 @@ def format_history_table(records: Sequence[Mapping[str, Any]]) -> str:
     """Aligned text table. Ends with a newline. Empty history says so."""
     header = ("timestamp", "command", "suite", "summary")
     visible = [record for record in records if _show_history_row(record)]
+    mean_score_places = _column_places(_finite_mean_scores(visible))
     body = [
         (
             _cell(record.get("timestamp", "")),
             _cell(record.get("command", "")),
             _cell(record.get("suite", "")),
-            _summary(record),
+            _summary(record, mean_score_places=mean_score_places),
         )
         for record in visible
     ]
@@ -310,10 +313,12 @@ def render_trend_html(suite: str, points: Sequence[tuple[str, float]]) -> str:
     The vertical scale is fixed at 0 to 1.
     """
     values = [score for _, score in points]
+    places = _column_places(values)
     title = _escape(suite)
     rows = []
     for stamp, score in points:
-        rows.append(f'          <tr><td>{_escape(stamp)}</td><td class="num">{score:.6f}</td></tr>')
+        rendered = _fmt_at(score, places)
+        rows.append(f'          <tr><td>{_escape(stamp)}</td><td class="num">{rendered}</td></tr>')
     body = "\n".join(rows)
     return (
         "<!DOCTYPE html>\n"
@@ -467,18 +472,43 @@ def _metrics_type_problem(record: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _render_metric(value: object, field: str) -> str | None:
-    """``field=digits`` for a real number. A wrong type renders nothing."""
+def _finite_mean_scores(records: Sequence[Mapping[str, Any]]) -> list[float]:
+    """Finite ``mean_score`` values. An overflowing int is left for the renderer."""
+    scores: list[float] = []
+    for record in records:
+        metrics = record.get("metrics")
+        if not isinstance(metrics, dict) or "mean_score" not in metrics:
+            continue
+        value = metrics["mean_score"]
+        if not _is_json_number(value):
+            continue
+        try:
+            number = float(value)
+        except OverflowError:
+            continue
+        if math.isfinite(number):
+            scores.append(number)
+    return scores
+
+
+def _render_metric(value: object, field: str, *, places: int | None = None) -> str | None:
+    """``field=digits`` for a real number. A wrong type renders nothing.
+
+    ``places`` is the shared column precision. ``None`` distinguishes the
+    value from zero only, which is what ``mean_diff`` and
+    ``pairwise_win_rate`` need.
+    """
     if not _is_json_number(value):
         return None
     try:
         number = float(value)
     except OverflowError as exc:
         raise ValueError(f"metrics.{field} must be a finite number") from exc
-    return f"{field}={_fmt_vs_zero(number)}"
+    rendered = _fmt_vs_zero(number) if places is None else _fmt_at(number, places)
+    return f"{field}={rendered}"
 
 
-def _summary(record: Mapping[str, Any]) -> str:
+def _summary(record: Mapping[str, Any], *, mean_score_places: int = 6) -> str:
     metrics = record.get("metrics")
     if not isinstance(metrics, dict):
         return ""
@@ -486,7 +516,8 @@ def _summary(record: Mapping[str, Any]) -> str:
     for field in ("mean_score", "mean_diff"):
         if field not in metrics:
             continue
-        rendered = _render_metric(metrics[field], field)
+        places = mean_score_places if field == "mean_score" else None
+        rendered = _render_metric(metrics[field], field, places=places)
         if rendered is not None:
             parts.append(rendered)
     if isinstance(metrics.get("gate_passed"), bool):

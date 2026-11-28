@@ -11,9 +11,10 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
-from promptregress.annotations import case_annotation
+import pytest
+
 from promptregress.gate import evaluate_run_budgets
-from promptregress.loading import load_suite
+from promptregress.loading import SuiteError, load_suite
 from promptregress.models import (
     AssertionSpec,
     Case,
@@ -92,33 +93,16 @@ def test_runner_clamps_negative_wall_clock_latency() -> None:
 
 
 def test_yaml_source_line_uses_last_duplicate_id_key(tmp_path: Path) -> None:
-    """Compose marks must follow PyYAML's last-wins rule for duplicate ``id`` keys.
+    """A repeated ``id`` key is a suite error, not a silent last-wins load.
 
-    ``safe_load`` keeps the last ``id`` value on a case mapping. Compose-mark
-    attachment stopped at the first ``id`` key, so ``source_line`` pointed at
-    the discarded key while ``case.id`` was the last value. Annotations then
-    highlighted the wrong line for ``--github-annotations``.
+    Keeping the last ``id`` used to move ``source_line`` onto that key. The
+    same last-wins rule also dropped an earlier price and could flip a cost
+    gate, so the loader now rejects the document before any case is built.
     """
     path = tmp_path / "suite.yaml"
     path.write_text(
         "name: s\ncases:\n  - id: wrong_line\n    input: x\n    id: real_id\n    assertions: []\n",
         encoding="utf-8",
     )
-    suite = load_suite(path)
-    assert len(suite.cases) == 1
-    case = suite.cases[0]
-    assert case.id == "real_id"
-    assert case.source_line == 5
-
-    failed = CaseResult(
-        case_id=case.id,
-        output="x",
-        scores={"contains": 0.0},
-        score=0.0,
-        passed=False,
-        latency_ms=1.0,
-        source_line=case.source_line,
-    )
-    line = case_annotation(failed, str(path))
-    assert ",line=5::" in line
-    assert ",line=3::" not in line
+    with pytest.raises(SuiteError, match="duplicate key 'id'"):
+        load_suite(path)

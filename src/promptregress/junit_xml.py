@@ -188,10 +188,8 @@ def write_junit_xml(
     notes are applied only to the ``candidate`` object, compared by identity,
     so a baseline case with the same id is left alone.
     """
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     text = render_junit_xml(runs, regression_notes=regression_notes, candidate=candidate)
-    target.write_text(text, encoding="utf-8")
+    atomic_write_text(path, text)
 
 
 def render_junit_xml(

@@ -12,7 +12,6 @@ an echo provider whose model is absent from the table. A bad file raises
 :class:`PricingError` and does not guess a price.
 """
 
-import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -21,7 +20,7 @@ from typing import Any
 
 import yaml
 
-from promptregress.loading import strip_utf8_bom_text
+from promptregress.loading import loads_strict_json, loads_strict_yaml, strip_utf8_bom_text
 from promptregress.models import CostEstimate, RunResult
 
 
@@ -130,16 +129,17 @@ def cost_delta(baseline: CostEstimate, candidate: CostEstimate) -> tuple[float |
 
 def _load_json(path: Path, text: str) -> Any:
     try:
-        return json.loads(text)
+        return loads_strict_json(text)
     except RecursionError as exc:
         raise PricingError(f"Malformed pricing file {path}: document is too deeply nested") from exc
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
+        # JSONDecodeError, and ValueError for a repeated object key.
         raise PricingError(f"Malformed pricing file {path}: {exc}") from exc
 
 
 def _load_yaml(path: Path, text: str) -> Any:
     try:
-        return yaml.safe_load(text)
+        return loads_strict_yaml(text)
     except RecursionError as exc:
         raise PricingError(f"Malformed pricing file {path}: document is too deeply nested") from exc
     except yaml.YAMLError as exc:

@@ -3,8 +3,8 @@
 <p align="center">Regression-test LLM prompts and models with paired statistics and a CI gate — offline demo included, no API key.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.15.1-5b6ee1" alt="Version 0.15.1"/>
-  <img src="https://img.shields.io/badge/tests-634%20passed-brightgreen" alt="640 tests passed"/>
+  <img src="https://img.shields.io/badge/version-0.15.8-5b6ee1" alt="Version 0.15.8"/>
+  <img src="https://img.shields.io/badge/tests-710%20passed-brightgreen" alt="710 tests passed"/>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"/>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"/></a>
   <a href="https://github.com/balamuruganpg/promptregress/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/balamuruganpg/promptregress/ci.yml?label=CI" alt="CI status"/></a>
@@ -32,6 +32,8 @@ promptregress compare examples/support_qa.json --provider echo \
 The demo deliberately exits **1**: the shorter prompt loses required details. Run the next commands separately after inspecting its verdict.
 
 `run` exits 0 after scoring, including when cases fail. It exits 1 when `--max-cost-usd` or `--max-p95-latency-ms` is set and that run is over the budget. `compare` / `demo` exit 1 on gate fail, 2 on bad args/suite.
+
+`0.15.8` refuses an output path that is the same file as an input that command read, including JUnit XML, matrix reports, and history pages. JUnit XML is written atomically. A duplicate key in a JSON or YAML suite, pricing file, or matrix is an error, as are YAML merge aliases that disagree. History and trend keep close mean scores distinct. Failure clustering and redundant-pair audits stay bounded, and an IRT fit of identical responses labels its ability table uninformative.
 
 [Walk through your first suite →](docs/GUIDE.md) · [Browse example suites →](examples/README.md) · [Open the sample HTML report →](docs/examples/report.html)
 
@@ -261,7 +263,7 @@ Every scorer returns a float in `[0, 1]`. `score_case` clamps plugins into that 
 | `json_valid` | exact | 1 when the stripped output parses as JSON. |
 | `json_schema` | exact | 1 when the output validates against a subset schema in `value`. |
 | `numeric_tolerance` | graded | 1 when the first number is within absolute `params.tol` (default 0). Otherwise a linear decay, then 0. |
-| `levenshtein` | graded | `1 - edit_distance / max(len, len)` after strip. Casefold unless `case_sensitive`. |
+| `levenshtein` | graded | `1 - edit_distance / max(len, len)` after strip. Casefold unless `case_sensitive`. Strings that share no characters use the longer length. Any other pair whose lengths multiply to more than 8192 cells is refused. |
 | `tfidf_cosine` | graded | Cosine of smoothed TF-IDF vectors. `mode` is `word` or `char`. `ngram` defaults to 1. |
 | `llm_judge` | graded | A judge provider scores the output against `params.rubric`. Parses a plain number, JSON `{"score": n}`, or `Score: n`. Failures score 0 and record an error. `params.judges` lists judge configs; the score is their mean. |
 | `trace_match` | graded | Fraction of expected `{tool, args}` steps matched in order (longest subsequence). Tool names are equal. Each expected arg text is a case-sensitive substring of the actual value. An empty expected trace scores 1. Output that is not a JSON list scores 0. |
@@ -774,10 +776,10 @@ note=The cells are counted from the stored passed bit on each paired case, the s
 
 - **Non-discriminating.** Fitted 2PL discrimination on pass/fail is at or below `NEAR_ZERO_DISCRIMINATION` (0.15). The case does not separate good configs from bad ones. The report includes the fitted value. The fit is `fit_runs` with `response="passed"` and seed 13. It clips discrimination to [0.05, 5].
 - **Misfit.** The point-biserial of the case's pass/fail vector with the configs' total scores is at or below `STRONG_NEGATIVE_POINT_BISERIAL` (-0.2). Configs that do well overall fail this case. The report includes the correlation. A config's total is `math.fsum` of its case scores. The case score sits inside that total, so the part-whole effect pulls the correlation up. An undefined correlation (no variance) stays unflagged.
-- **Redundant pair.** Two cases whose pass/fail vectors are identical, or differ in at most `MAX_REDUNDANT_DISAGREEMENTS` (1) config. They cost runtime and add no signal.
+- **Redundant pair.** Two cases whose pass/fail vectors are identical, or differ in at most `MAX_REDUNDANT_DISAGREEMENTS` (1) config. They cost runtime and add no signal. The report's `redundant_pairs` count is the true number. At most 1024 pairs are listed; a longer list adds `redundant_pairs_listed`.
 - **Dead.** Every config passed, or every config failed, in every input file. The case has no variance. A dead case has no variance at all. A non-discriminating case is a fitted value and can still vary.
 
-Fewer than `MIN_CONFIGS` (4) configs or fewer than `MIN_CASES` (5) cases, a non-finite score, or unpairable case ids raises `ValueError` (exit 2). Flags are advisory — the command exits 0 with a report and never changes the gate.
+Fewer than `MIN_CONFIGS` (4) configs or fewer than `MIN_CASES` (5) cases, a non-finite score, or unpairable case ids raises `ValueError` (exit 2). Flags are advisory — the command exits 0 with a report and never changes the gate. When every config has the same responses, the ability table prints `abilities=uninformative`, every theta is 0, and every rank is 1. The case flags are still reported. A fit with any disagreement still ranks models, including equal thetas that keep distinct ranks.
 
 `examples/audit/` holds three comparison files written with `compare_runs` and `write_json`. The suite is `suite-audit-demo`. Six configs, `config_a` through `config_f`, share eight cases. `core_a`, `core_b`, and `core_c` carry no flag. `redundant_a` is `011101` and `redundant_b` is `111101`: they differ only on `config_a`. `noise` is `011010` and sits on the discrimination floor with a positive point-biserial, so it is non-discriminating only. `reverse` is `000011`: the two weakest configs pass it, so the same case is non-discriminating and a misfit. `dead` is `000000` and failed on every config. This command was run in this repo:
 

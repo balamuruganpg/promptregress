@@ -1,8 +1,8 @@
 """Regression tests for bugs found in the independent v0.6.8 review cycle.
 
-Scope is compose-mark ``source_line`` attachment for annotations: duplicate
-top-level ``cases`` keys must follow last-wins like the loader, and JSON
-must not treat nested ``"id"`` keys (metadata / schemas) as case id fields.
+Scope is compose-mark ``source_line`` attachment for annotations: a repeated
+top-level ``cases`` key is rejected, and JSON must not treat nested ``"id"``
+keys (metadata / schemas) as case id fields.
 """
 
 from __future__ import annotations
@@ -10,19 +10,19 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from promptregress.annotations import case_annotation
-from promptregress.loading import load_suite
+from promptregress.loading import SuiteError, load_suite
 from promptregress.models import CaseResult
 
 
 def test_yaml_source_line_uses_last_duplicate_cases_key(tmp_path: Path) -> None:
-    """Duplicate top-level ``cases`` must annotate the last block, not the first.
+    """A repeated top-level ``cases`` key is rejected instead of last-wins.
 
-    ``safe_load`` keeps the last ``cases`` sequence. Compose-mark attachment
-    stopped at the first ``cases`` key; when both sequences had the same
-    length, ``source_line`` came from the discarded block and
-    ``--github-annotations`` highlighted the wrong lines. Last ``cases``
-    wins, matching the loaded suite.
+    ``safe_load`` used to keep the last ``cases`` sequence, and a compose
+    scan that stopped on the first key annotated the discarded block. Silent
+    last-wins is no longer accepted for any duplicate key.
     """
     path = tmp_path / "suite.yaml"
     path.write_text(
@@ -37,24 +37,8 @@ def test_yaml_source_line_uses_last_duplicate_cases_key(tmp_path: Path) -> None:
         "    assertions: []\n",
         encoding="utf-8",
     )
-    suite = load_suite(path)
-    assert len(suite.cases) == 1
-    case = suite.cases[0]
-    assert case.id == "new"
-    assert case.source_line == 7
-
-    failed = CaseResult(
-        case_id=case.id,
-        output="y",
-        scores={"contains": 0.0},
-        score=0.0,
-        passed=False,
-        latency_ms=1.0,
-        source_line=case.source_line,
-    )
-    line = case_annotation(failed, str(path))
-    assert ",line=7::" in line
-    assert ",line=3::" not in line
+    with pytest.raises(SuiteError, match="duplicate key 'cases'"):
+        load_suite(path)
 
 
 def test_json_source_line_ignores_nested_id_keys(tmp_path: Path) -> None:

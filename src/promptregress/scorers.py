@@ -589,6 +589,11 @@ def numeric_tolerance(output: str, case: Case, assertion: AssertionSpec) -> floa
     return max(0.0, 1.0 - (delta - tol) / window)
 
 
+# Two-row dynamic programming past this many cells is refused. The score is
+# not approximated from a prefix.
+_MAX_EDIT_CELLS = 8192
+
+
 def _edit_distance(left: str, right: str) -> int:
     if left == right:
         return 0
@@ -596,6 +601,18 @@ def _edit_distance(left: str, right: str) -> int:
         return len(right)
     if not right:
         return len(left)
+    # No shared character: every substitution is a real edit, and a
+    # substitution is cheaper than a delete plus an insert, so the distance
+    # is the longer length.
+    if set(left).isdisjoint(right):
+        return max(len(left), len(right))
+    cells = len(left) * len(right)
+    if cells > _MAX_EDIT_CELLS:
+        raise ScoreError(
+            "levenshtein comparison exceeds the edit-distance budget "
+            f"({len(left)} x {len(right)} cells > {_MAX_EDIT_CELLS}); "
+            "the distance was not computed"
+        )
     previous = list(range(len(right) + 1))
     for i, left_char in enumerate(left, start=1):
         current = [i]
@@ -614,7 +631,10 @@ def levenshtein(output: str, case: Case, assertion: AssertionSpec) -> float:
 
     Both strings are stripped. They are casefolded unless
     ``params.case_sensitive`` is true. Two empty strings score 1.0. Internal
-    whitespace is not collapsed, so those characters count as edits.
+    whitespace is not collapsed, so those characters count as edits. Strings
+    with no characters in common use the longer length as the distance. Any
+    other pair whose lengths multiply to more than 8192 cells raises
+    :class:`ScoreError` and is not scored from a prefix.
     """
     target = _target(case, assertion)
     if target is None:

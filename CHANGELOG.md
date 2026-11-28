@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.15.8 — 2026-11-28
+
+### Fixed
+
+- Output paths can no longer replace an input the command just read. The same-file refusal now covers `compare --junit-xml`, `run --out` and `run --junit-xml`, `matrix --report-json` and `--report-md`, `ablate --out`, `audit --out`, `irt --out`, `risk --out` (including the refusal it used to write), `changepoint --out`, `trend --out`, `calibrate --out`, `power --out`, and `flaky --out`, plus a pricing file or a stored baseline those commands loaded. A symlink or a hard link still counts. The error is exit 2 before the write.
+- `write_junit_xml` writes atomically, the same temporary-file and `os.replace` pattern as the other report writers. A short write no longer truncates the previous document or turns a failing gate into exit 2.
+- JSON and YAML suite, pricing, and matrix files reject a duplicate key instead of keeping the last value. Two YAML merge aliases that disagree on a key are an error too, so a repeated `<<` cannot silently pick a different provider or price from `<<: [*high, *low]`. A single merge plus an explicit key still uses the explicit value. Identical overlapping merge keys are allowed.
+- History `mean_score` and the trend HTML table use the same extra digits as the other score columns, so `1.0` and `1 - 1e-8` do not print as the same numeral. The ASCII sparkline stays on its fixed 0-to-1 block scale.
+- TF-IDF failure clustering keeps the exact vocabulary layout up to 256 dimensions and hashes a larger vocabulary into that width, so unique tokens do not build a dense matrix quadratic in the input. Suite audit counts redundant pairs from pass-bit signatures and lists at most 1024 of them; `redundant_pairs` stays the true count. Levenshtein uses the exact distance when the strings share no characters, and raises `ScoreError` instead of scoring a prefix when the edit-distance grid would exceed 8192 cells.
+- An IRT fit where every model has the same responses labels the ability table uninformative: every theta is 0, every rank is 1, and the table does not order those models. Case flags are unchanged. A fit with any disagreement still ranks, including equal thetas that keep distinct ranks.
+
 ## 0.15.7 — 2026-11-26
 
 ### Fixed
