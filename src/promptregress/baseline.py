@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from promptregress.gate import _column_places, _fmt_at
 from promptregress.irt import load_run_report
 from promptregress.models import RunResult, Suite
 from promptregress.report import write_run_json
@@ -174,7 +175,10 @@ def first_differing_case_id(stored_ids: Sequence[str], current_ids: Sequence[str
 def format_baseline_table(rows: Sequence[BaselineInfo]) -> str:
     """Aligned text table: name, date, suite, mean. Ends with a newline."""
     header = ("name", "date", "suite", "mean")
-    body = [(row.name, row.saved_at, row.suite_name, f"{row.mean_score:.6f}") for row in rows]
+    places = _column_places([row.mean_score for row in rows])
+    body = [
+        (row.name, row.saved_at, row.suite_name, _fmt_at(row.mean_score, places)) for row in rows
+    ]
     if not body:
         return "name  date  suite  mean\n(no baselines)\n"
     widths = [len(column) for column in header]

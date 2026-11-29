@@ -11,7 +11,14 @@ from typing import Any
 from promptregress.calibration import JUDGE_AGREEMENT_DEFINITION
 from promptregress.cluster import FailureCluster
 from promptregress.drift import DRIFT_DEFINITION
-from promptregress.gate import GateVerdict, _fmt_pair, _fmt_vs_zero, evaluate_gate
+from promptregress.gate import (
+    GateVerdict,
+    _column_places,
+    _fmt_at,
+    _fmt_pair,
+    _fmt_vs_zero,
+    evaluate_gate,
+)
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.models import (
     CaseResult,
@@ -1260,11 +1267,13 @@ def _text_failure_modes(
     if not clusters:
         lines.append("- none")
         return lines
+    places = _column_places([cluster.mean_score_drop for cluster in clusters])
     for index, cluster in enumerate(clusters, start=1):
         terms = ",".join(cluster.label_terms)
         cases = ",".join(cluster.case_ids)
         lines.append(
-            f"- {index} size={cluster.size} mean_score_drop={cluster.mean_score_drop:.6f} "
+            f"- {index} size={cluster.size} "
+            f"mean_score_drop={_fmt_at(cluster.mean_score_drop, places)} "
             f"label={terms} cases={cases}"
         )
     return lines
@@ -1284,11 +1293,12 @@ def _markdown_failure_modes(
             "| ---: | ---: | ---: | --- | --- |",
         ]
     )
+    places = _column_places([cluster.mean_score_drop for cluster in clusters])
     for index, cluster in enumerate(clusters, start=1):
         terms = ", ".join(cluster.label_terms)
         cases = ", ".join(cluster.case_ids)
         lines.append(
-            f"| {index} | {cluster.size} | {cluster.mean_score_drop:.6f} | "
+            f"| {index} | {cluster.size} | {_fmt_at(cluster.mean_score_drop, places)} | "
             f"{_cell(terms)} | {_cell(cases)} |"
         )
     lines.append("")
@@ -1327,6 +1337,7 @@ def _html_failure_modes(
             "        <tbody>",
         ]
     )
+    places = _column_places([cluster.mean_score_drop for cluster in clusters])
     for index, cluster in enumerate(clusters, start=1):
         terms = ", ".join(cluster.label_terms)
         cases = ", ".join(cluster.case_ids)
@@ -1334,7 +1345,7 @@ def _html_failure_modes(
             "          <tr>"
             f'<td class="num">{index}</td>'
             f'<td class="num">{cluster.size}</td>'
-            f'<td class="num">{_num(cluster.mean_score_drop)}</td>'
+            f'<td class="num">{_fmt_at(cluster.mean_score_drop, places)}</td>'
             f"<td>{_html(terms)}</td>"
             f"<td>{_html(cases)}</td>"
             "</tr>"

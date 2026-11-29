@@ -50,7 +50,7 @@ from pathlib import Path
 from statistics import mean
 
 from promptregress.irt import run_from_dict
-from promptregress.junit_xml import strip_unpaired_surrogates
+from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import strip_utf8_bom_text
 from promptregress.models import CaseResult, Comparison, RunResult
 from promptregress.stats import compare_runs
@@ -532,13 +532,11 @@ def format_refusal(exc: RiskRefusal) -> str:
 
 
 def write_risk_json(payload: Mapping[str, object], path: str | Path) -> None:
-    """Write ``payload`` as indented JSON. Rejects NaN and Infinity."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps(payload, indent=2, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
+    """Write ``payload`` as indented JSON. Rejects NaN and Infinity.
+
+    The write is atomic. A short write leaves the previous file in place.
+    """
+    atomic_write_text(path, json.dumps(payload, indent=2, allow_nan=False) + "\n")
 
 
 def _case_risk_to_dict(item: CaseRisk, observed: Mapping[str, int] | None) -> dict[str, object]:

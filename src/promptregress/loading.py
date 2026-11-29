@@ -4,7 +4,7 @@ import csv
 import io
 import json
 import math
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -40,9 +40,11 @@ def load_suite(path: str | Path) -> Suite:
     Raises ``SuiteError`` on a missing file, an unsupported suffix, malformed
     content (including invalid UTF-8, documents nested past the parser stack,
     integers the JSON parser refuses, and a repeated key in a JSON or YAML
-    object), a duplicate case id, or an empty suite. YAML merge aliases that
-    disagree on a key are rejected too. A single merge plus an explicit key
-    still uses the explicit value.
+    object), a duplicate case id, a repeated CSV column, or an empty suite.
+    A CSV column that matches another after stripping surrounding whitespace
+    is a repeat; a different case is a different column. YAML merge aliases
+    that disagree on a key are rejected too. A single merge plus an explicit
+    key still uses the explicit value.
 
     Each case records ``source_line`` when the file locates it: the JSONL
     line, the CSV record's last physical line, or (for JSON and YAML) the
@@ -420,6 +422,7 @@ def _load_csv(path: Path) -> Suite:
     fieldnames = reader.fieldnames
     if fieldnames is None:
         raise SuiteError(f"CSV suite {path} is missing a header row")
+    _reject_duplicate_csv_columns(path, fieldnames)
     fields = {(name or "").strip() for name in fieldnames}
     missing = {"id", "input", "reference"} - fields
     if missing:
@@ -432,6 +435,21 @@ def _load_csv(path: Path) -> Suite:
         normalized = {(key or "").strip(): value for key, value in row.items()}
         cases.append(_case_from_csv_row(normalized, index, source_line=reader.line_num))
     return _finish(path.stem, "", cases)
+
+
+def _reject_duplicate_csv_columns(path: Path, fieldnames: Sequence[str | None]) -> None:
+    """Reject a header that repeats after stripping surrounding whitespace.
+
+    Comparison is case-sensitive, so ``Input`` does not repeat ``input``.
+    ``input`` and ``input `` are the same column. ``csv.DictReader`` would
+    keep the last value; that last-wins read is what this rejects.
+    """
+    seen: set[str] = set()
+    for name in fieldnames:
+        key = "" if name is None else name.strip()
+        if key in seen:
+            raise SuiteError(f"CSV suite {path} has a duplicate column {key!r}")
+        seen.add(key)
 
 
 def _case_from_csv_row(

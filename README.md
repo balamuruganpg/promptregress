@@ -3,8 +3,8 @@
 <p align="center">Regression-test LLM prompts and models with paired statistics and a CI gate — offline demo included, no API key.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.15.8-5b6ee1" alt="Version 0.15.8"/>
-  <img src="https://img.shields.io/badge/tests-710%20passed-brightgreen" alt="710 tests passed"/>
+  <img src="https://img.shields.io/badge/version-0.15.9-5b6ee1" alt="Version 0.15.9"/>
+  <img src="https://img.shields.io/badge/tests-716%20passed-brightgreen" alt="716 tests passed"/>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"/>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"/></a>
   <a href="https://github.com/balamuruganpg/promptregress/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/balamuruganpg/promptregress/ci.yml?label=CI" alt="CI status"/></a>
@@ -33,7 +33,7 @@ The demo deliberately exits **1**: the shorter prompt loses required details. Ru
 
 `run` exits 0 after scoring, including when cases fail. It exits 1 when `--max-cost-usd` or `--max-p95-latency-ms` is set and that run is over the budget. `compare` / `demo` exit 1 on gate fail, 2 on bad args/suite.
 
-`0.15.8` refuses an output path that is the same file as an input that command read, including JUnit XML, matrix reports, and history pages. JUnit XML is written atomically. A duplicate key in a JSON or YAML suite, pricing file, or matrix is an error, as are YAML merge aliases that disagree. History and trend keep close mean scores distinct. Failure clustering and redundant-pair audits stay bounded, and an IRT fit of identical responses labels its ability table uninformative.
+`0.15.9` refuses a history file that is the same file as an input, so a passing `run` or `compare` cannot append onto the suite or a pricing file, and a report cannot replace the history. `select --out` also refuses every comparison it read. A repeated CSV header, including one that differs only by surrounding whitespace, is an error. Pareto, failure clusters, history win rate, baseline list, and flaky add digits when `1.0` and `1 - 1e-8` would look the same. Trend, change-point, matrix, risk, ablation, and select reports are written atomically. An IRT fit that stays inside the start jitter ranks by the observed scores, so identical rows share a rank and a lower score comes last.
 
 [Walk through your first suite →](docs/GUIDE.md) · [Browse example suites →](examples/README.md) · [Open the sample HTML report →](docs/examples/report.html)
 

@@ -54,6 +54,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from promptregress.gate import _column_places
 from promptregress.irt import run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import strip_utf8_bom_text
@@ -232,12 +233,15 @@ def pareto_from_files(paths: Sequence[str | Path]) -> ParetoReport:
 def format_pareto(report: ParetoReport) -> str:
     """Text table. Ends with a newline.
 
-    Score and latency print with 6 decimals. Cost prints with 8, matching
-    the other USD reports. A missing axis prints as ``-``.
+    Score prints with at least 6 decimals and adds digits when two scores
+    in the table would otherwise look the same. Latency prints with 6
+    decimals. Cost prints with 8, matching the other USD reports. A missing
+    axis prints as ``-``.
     """
     omitted = "none" if not report.omitted else ",".join(report.omitted)
     header = ("variant", "score", "cost", "latency", "frontier", "dominated_by")
-    body = [_cells(row) for row in report.rows]
+    score_places = _column_places([row.score for row in report.rows])
+    body = [_cells(row, score_places) for row in report.rows]
     widths = [len(column) for column in header]
     for row in body:
         for index, cell in enumerate(row):
@@ -290,10 +294,10 @@ def _variant_dict(row: ParetoRow) -> dict[str, object]:
     }
 
 
-def _cells(row: ParetoRow) -> tuple[str, str, str, str, str, str]:
+def _cells(row: ParetoRow, score_places: int) -> tuple[str, str, str, str, str, str]:
     return (
         row.name.replace("\n", " "),
-        _format_number(row.score, 6),
+        _format_number(row.score, score_places),
         _format_number(row.cost, 8),
         _format_number(row.latency_ms, 6),
         "yes" if row.on_frontier else "no",

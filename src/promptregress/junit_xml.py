@@ -105,7 +105,13 @@ def strip_unpaired_surrogates(text: str) -> str:
     return _UNPAIRED_SURROGATES.sub("", text)
 
 
-def atomic_write_text(path: str | Path, text: str) -> None:
+def atomic_write_text(
+    path: str | Path,
+    text: str,
+    *,
+    newline: str | None = None,
+    create_parents: bool = True,
+) -> None:
     """Write ``text`` to ``path`` atomically.
 
     The text goes to a temporary file in the same directory and is moved
@@ -113,15 +119,21 @@ def atomic_write_text(path: str | Path, text: str) -> None:
     ``ResponseCache.put`` already uses. A partial or interrupted write
     leaves the previous file intact instead of a truncated one, and a
     concurrent reader never sees an empty or half-written file.
+
+    ``newline`` is passed to the temporary file. ``None`` is the usual
+    text-mode translation. ``""`` writes ``\\n`` and ``\\r`` unchanged,
+    which CSV output needs. ``create_parents`` is false for writers that
+    refuse to create a missing directory.
     """
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    if create_parents:
+        target.parent.mkdir(parents=True, exist_ok=True)
     descriptor, tmp_name = tempfile.mkstemp(
         prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
     )
     tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline=newline) as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())

@@ -11,8 +11,8 @@ single file with an inline SVG polyline and no external assets. The ASCII
 sparkline maps a score in ``[0, 1]`` onto eight blocks, low to high. Scores
 outside that range are clamped. The scale is absolute, so a flat 1.0 is a
 row of full blocks rather than a rescaled wiggle. The numeric ``mean_score``
-column and the HTML table add digits when two scores, or a score and zero,
-would otherwise print as the same numeral.
+column, ``pairwise_win_rate``, and the HTML table add digits when two
+values, or a value and zero, would otherwise print as the same numeral.
 
 Stored metrics are typed. ``mean_score``, ``mean_diff``, and
 ``pairwise_win_rate`` print only when they are an int or a float and not a
@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, TypeGuard
 
 from promptregress.gate import _column_places, _fmt_at, _fmt_vs_zero
-from promptregress.junit_xml import strip_unpaired_surrogates
+from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import strip_utf8_bom_text
 from promptregress.models import Comparison, RunResult
 
@@ -218,13 +218,18 @@ def format_history_table(records: Sequence[Mapping[str, Any]]) -> str:
     """Aligned text table. Ends with a newline. Empty history says so."""
     header = ("timestamp", "command", "suite", "summary")
     visible = [record for record in records if _show_history_row(record)]
-    mean_score_places = _column_places(_finite_mean_scores(visible))
+    mean_score_places = _column_places(_finite_metric(visible, "mean_score"))
+    win_rate_places = _column_places(_finite_metric(visible, "pairwise_win_rate"))
     body = [
         (
             _cell(record.get("timestamp", "")),
             _cell(record.get("command", "")),
             _cell(record.get("suite", "")),
-            _summary(record, mean_score_places=mean_score_places),
+            _summary(
+                record,
+                mean_score_places=mean_score_places,
+                win_rate_places=win_rate_places,
+            ),
         )
         for record in visible
     ]
@@ -386,13 +391,11 @@ def write_trend_html(
     points: Sequence[tuple[str, float]],
     path: str | Path,
 ) -> None:
-    """Write :func:`render_trend_html` to ``path``, creating parent directories."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        strip_unpaired_surrogates(render_trend_html(suite, points)),
-        encoding="utf-8",
-    )
+    """Write :func:`render_trend_html` to ``path``, creating parent directories.
+
+    The write is atomic. A short write leaves the previous file in place.
+    """
+    atomic_write_text(path, strip_unpaired_surrogates(render_trend_html(suite, points)))
 
 
 def _sparkline_svg(values: Sequence[float]) -> str:
@@ -472,14 +475,14 @@ def _metrics_type_problem(record: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _finite_mean_scores(records: Sequence[Mapping[str, Any]]) -> list[float]:
-    """Finite ``mean_score`` values. An overflowing int is left for the renderer."""
+def _finite_metric(records: Sequence[Mapping[str, Any]], field: str) -> list[float]:
+    """Finite values of one metrics field. An overflowing int is left for the renderer."""
     scores: list[float] = []
     for record in records:
         metrics = record.get("metrics")
-        if not isinstance(metrics, dict) or "mean_score" not in metrics:
+        if not isinstance(metrics, dict) or field not in metrics:
             continue
-        value = metrics["mean_score"]
+        value = metrics[field]
         if not _is_json_number(value):
             continue
         try:
@@ -495,8 +498,9 @@ def _render_metric(value: object, field: str, *, places: int | None = None) -> s
     """``field=digits`` for a real number. A wrong type renders nothing.
 
     ``places`` is the shared column precision. ``None`` distinguishes the
-    value from zero only, which is what ``mean_diff`` and
-    ``pairwise_win_rate`` need.
+    value from zero only, which is what ``mean_diff`` needs.
+    ``pairwise_win_rate`` passes the column precision so two rates in the
+    table do not print as the same numeral.
     """
     if not _is_json_number(value):
         return None
@@ -508,7 +512,12 @@ def _render_metric(value: object, field: str, *, places: int | None = None) -> s
     return f"{field}={rendered}"
 
 
-def _summary(record: Mapping[str, Any], *, mean_score_places: int = 6) -> str:
+def _summary(
+    record: Mapping[str, Any],
+    *,
+    mean_score_places: int = 6,
+    win_rate_places: int = 6,
+) -> str:
     metrics = record.get("metrics")
     if not isinstance(metrics, dict):
         return ""
@@ -523,7 +532,11 @@ def _summary(record: Mapping[str, Any], *, mean_score_places: int = 6) -> str:
     if isinstance(metrics.get("gate_passed"), bool):
         parts.append("gate=pass" if metrics["gate_passed"] else "gate=fail")
     if "pairwise_win_rate" in metrics:
-        rendered = _render_metric(metrics["pairwise_win_rate"], "pairwise_win_rate")
+        rendered = _render_metric(
+            metrics["pairwise_win_rate"],
+            "pairwise_win_rate",
+            places=win_rate_places,
+        )
         if rendered is not None:
             parts.append(rendered)
     return " ".join(parts)

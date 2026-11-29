@@ -45,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from promptregress.cache import ResponseCache
-from promptregress.junit_xml import strip_unpaired_surrogates
+from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.models import RunResult, Suite
 from promptregress.providers import Provider
 from promptregress.runner import run_suite
@@ -301,13 +301,11 @@ def ablation_to_dict(report: AblationReport) -> dict[str, object]:
 
 
 def write_ablation_json(payload: dict[str, object], path: str | Path) -> None:
-    """Write ``payload`` as indented JSON. Rejects NaN and Infinity."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps(payload, indent=2, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
+    """Write ``payload`` as indented JSON. Rejects NaN and Infinity.
+
+    The write is atomic. A short write leaves the previous file in place.
+    """
+    atomic_write_text(path, json.dumps(payload, indent=2, allow_nan=False) + "\n")
 
 
 def _ablate_parsed(

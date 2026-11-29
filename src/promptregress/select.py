@@ -69,7 +69,7 @@ from typing import Any
 
 import yaml
 
-from promptregress.junit_xml import strip_unpaired_surrogates
+from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import load_suite, strip_utf8_bom_text
 from promptregress.models import Comparison, PairedRow, Suite
 from promptregress.risk import load_comparison
@@ -216,8 +216,9 @@ def select_suite(
     Comparison files are loaded with :func:`promptregress.risk.load_comparison`.
     The output is the same format family as the source. Parent directories
     are not created. The source file is not modified. ``--out`` must be a
-    different path. Budget below 1, an empty suite, no comparisons, a
-    mismatched format, or an unwritable output raises ``ValueError``.
+    different path from the suite and from every comparison. Budget below
+    1, an empty suite, no comparisons, a mismatched format, or an
+    unwritable output raises ``ValueError``.
     """
     _check_seed(seed)
     _check_budget(budget)
@@ -241,7 +242,13 @@ def select_suite(
     if budget >= selection.n_suite:
         priorities = {item.case_id: item for item in selection.selected}
         selection = replace(selection, selected=tuple(priorities[case.id] for case in suite.cases))
-    _write_selected(source, target, suite, [item.case_id for item in selection.selected])
+    _write_selected(
+        source,
+        target,
+        suite,
+        [item.case_id for item in selection.selected],
+        comparisons=[Path(path) for path in paths],
+    )
     return selection
 
 
@@ -535,9 +542,13 @@ def _write_selected(
     target: Path,
     suite: Suite,
     case_ids: Sequence[str],
+    comparisons: Sequence[Path] = (),
 ) -> None:
     if _same_path(source, target):
         raise ValueError("--out must be a different path from --suite")
+    for path in comparisons:
+        if _same_path(path, target):
+            raise ValueError("--out must be a different path from the comparison file")
     if target.exists() and target.is_dir():
         raise ValueError(f"cannot write suite to {target}: path is a directory")
     family = _require_same_family(source, target)
@@ -545,7 +556,9 @@ def _write_selected(
     try:
         # newline="" keeps a CR inside a quoted CSV field. The default
         # translator would rewrite it when os.linesep is not "\n".
-        target.write_text(text, encoding="utf-8", newline="")
+        # A temporary file plus os.replace leaves a previous document in
+        # place when the write is cut short. Parents are not created.
+        atomic_write_text(target, text, newline="", create_parents=False)
     except UnicodeEncodeError as exc:
         raise ValueError(f"cannot write suite to {target}: {exc}") from exc
     except OSError as exc:

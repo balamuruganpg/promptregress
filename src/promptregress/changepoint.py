@@ -66,7 +66,7 @@ from pathlib import Path
 from typing import Any
 
 from promptregress.gate import _fmt_pair, _fmt_vs_zero
-from promptregress.junit_xml import strip_unpaired_surrogates
+from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 
 MIN_RUNS = 8
 DEFAULT_SEED = 13
@@ -258,11 +258,12 @@ def changepoint_to_dict(report: ChangePointReport) -> dict[str, object]:
 
 
 def write_changepoint_json(payload: Mapping[str, object], path: str | Path) -> None:
-    """Write ``payload`` as indented JSON. Rejects NaN and Infinity."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    """Write ``payload`` as indented JSON. Rejects NaN and Infinity.
+
+    The write is atomic. A short write leaves the previous file in place.
+    """
     text = json.dumps(payload, indent=2, allow_nan=False) + "\n"
-    target.write_text(strip_unpaired_surrogates(text), encoding="utf-8")
+    atomic_write_text(path, strip_unpaired_surrogates(text))
 
 
 def _analyze(scores: Sequence[float]) -> tuple[int, float, float, float]:

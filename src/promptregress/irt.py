@@ -83,9 +83,11 @@ class ModelAbility:
     """Fitted ability. ``rank`` 1 is the highest theta.
 
     Equal thetas break ties by model name, ascending, and still receive
-    distinct ranks so the table has a total order. When every model gave
-    the same responses, every rank is 1 and the fit says the table is
-    uninformative.
+    distinct ranks so the table has a total order, except in two cases.
+    When every model gave the same responses, every rank is 1 and the fit
+    says the table is uninformative. When the fitted abilities stay inside
+    the start jitter, identical response rows share one rank and one theta,
+    and a lower score ranks last.
     """
 
     model: str
@@ -238,6 +240,53 @@ def _same_response(left: Sequence[float], right: Sequence[float]) -> bool:
     return all(item == other for item, other in zip(left, right, strict=True))
 
 
+def _abilities_from_rows(rows: Sequence[Sequence[float]]) -> list[float]:
+    """Centered row means. Identical rows share a theta. A lower row is lower.
+
+    The mean of the returned abilities is 0, the same location constraint
+    the gradient fit applies after every step. This is the ranking used
+    when that fit never leaves the start jitter.
+
+    The mean is taken on deviations from the first cell. Adding that mean
+    back onto 1 loses a one-ulp gap (``1 + nextafter(1, 0) / n`` is 1),
+    which would tie the only lower score with the perfect rows.
+    """
+    anchor = rows[0][0]
+    means = [math.fsum(value - anchor for value in row) / len(row) for row in rows]
+    center = math.fsum(means) / len(means)
+    return [mean - center for mean in means]
+
+
+def _ranked_abilities(
+    ability: Sequence[float],
+    model_names: Sequence[str],
+    rows: Sequence[Sequence[float]],
+    *,
+    tie_identical: bool,
+) -> list[ModelAbility]:
+    """Highest theta first. Name breaks a tie, ascending.
+
+    ``tie_identical`` gives models with the same response row one rank.
+    Otherwise equal thetas still receive distinct ranks.
+    """
+    order = sorted(range(len(model_names)), key=lambda index: (-ability[index], model_names[index]))
+    if not tie_identical:
+        return [
+            ModelAbility(model=model_names[index], theta=ability[index], rank=rank)
+            for rank, index in enumerate(order, start=1)
+        ]
+    ranked: list[ModelAbility] = []
+    group_row: Sequence[float] | None = None
+    group_rank = 1
+    for position, index in enumerate(order):
+        row = rows[index]
+        if group_row is None or not _same_response(row, group_row):
+            group_rank = position + 1
+            group_row = row
+        ranked.append(ModelAbility(model=model_names[index], theta=ability[index], rank=group_rank))
+    return ranked
+
+
 def _ability_ranks_uninformative(abilities: Sequence[ModelAbility]) -> bool:
     """True when more than one model was given rank 1 and no other rank."""
     return len(abilities) > 1 and all(item.rank == 1 for item in abilities)
@@ -333,14 +382,20 @@ def fit_2pl(
         abilities = [ModelAbility(model=name, theta=0.0, rank=1) for name in sorted(model_names)]
         details = [*_NOTES, _UNINFORMATIVE_ABILITY]
     else:
-        order = sorted(
-            range(n_models),
-            key=lambda index: (-ability[index], model_names[index]),
+        # The seed jitters each start by ±_JITTER. On an almost-constant
+        # matrix the steps never leave that window, so identical rows stay
+        # apart and the only lower score is not last. Rank that fit by the
+        # observed row means. A fit that does leave the window keeps the
+        # gradient order, including equal thetas with distinct ranks.
+        identified = max(ability) - min(ability) > _JITTER
+        if not identified:
+            ability = _abilities_from_rows(rows)
+        abilities = _ranked_abilities(
+            ability,
+            model_names,
+            rows,
+            tie_identical=not identified,
         )
-        abilities = [
-            ModelAbility(model=model_names[index], theta=ability[index], rank=rank)
-            for rank, index in enumerate(order, start=1)
-        ]
         details = list(_NOTES)
     return IRTResult(
         cases=cases,

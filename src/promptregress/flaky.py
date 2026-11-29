@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from promptregress.baseline import _NAME, _saved_at, baselines_dir, load_baseline
+from promptregress.gate import _column_places, _fmt_at
 from promptregress.models import RunResult
 
 _DEFINITIONS = {
@@ -133,7 +134,15 @@ def format_flaky(report: FlakyReport) -> str:
     if not report.enough:
         return report.message + "\n"
     header = ("case", "runs", "flips", "flip_rate", "mean", "sd", "min", "max", "note")
-    body = [_case_cells(case) for case in report.cases]
+    score_places = _column_places(
+        [
+            value
+            for case in report.cases
+            for value in (case.mean, case.minimum, case.maximum)
+        ]
+    )
+    sd_places = _column_places([case.sd for case in report.cases])
+    body = [_case_cells(case, score_places, sd_places) for case in report.cases]
     widths = [len(column) for column in header]
     for row in body:
         for index, cell in enumerate(row):
@@ -306,7 +315,7 @@ def _sort_key(case: FlakyCase) -> tuple[bool, float, float, str]:
     return (False, -case.flip_rate, -case.sd, case.case_id)
 
 
-def _case_cells(case: FlakyCase) -> tuple[str, ...]:
+def _case_cells(case: FlakyCase, score_places: int, sd_places: int) -> tuple[str, ...]:
     if case.flip_count is None or case.flip_rate is None:
         flips = "-"
         rate = "-"
@@ -318,10 +327,10 @@ def _case_cells(case: FlakyCase) -> tuple[str, ...]:
         str(case.n_runs),
         flips,
         rate,
-        f"{case.mean:.6f}",
-        f"{case.sd:.6f}",
-        f"{case.minimum:.6f}",
-        f"{case.maximum:.6f}",
+        _fmt_at(case.mean, score_places),
+        _fmt_at(case.sd, sd_places),
+        _fmt_at(case.minimum, score_places),
+        _fmt_at(case.maximum, score_places),
         "" if case.note is None else case.note,
     )
 

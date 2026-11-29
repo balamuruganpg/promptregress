@@ -17,6 +17,7 @@ from typing import Any
 import yaml
 
 from promptregress.cache import ResponseCache
+from promptregress.junit_xml import atomic_write_text
 from promptregress.gate import _decision_places, _fmt_vs_zero
 from promptregress.loading import loads_strict_yaml, strip_utf8_bom_text
 from promptregress.models import RunResult, Suite
@@ -369,6 +370,5 @@ def _cell(text: str) -> str:
 
 
 def _write(path: str | Path, text: str) -> None:
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text, encoding="utf-8")
+    """Write ``text`` atomically. A short write leaves the previous file in place."""
+    atomic_write_text(path, text)

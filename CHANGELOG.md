@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.15.9 — 2026-11-29
+
+### Fixed
+
+- The history file is part of the same-file check. A passing `run` or `compare` no longer appends `.promptregress/history.jsonl` onto the suite, the pricing file, or a stored baseline, including through a symlink, a hard link, or when the suite path is the history file itself. A report path that names the history file is refused before the write, including with `--no-history`. The command exits 2 and leaves the input and the previous history row intact.
+- `select --out` is checked against every comparison the command read, not only the suite. A direct path, symlink, or hard link of a comparison exits 2 before the write. `--out` as a symlink of the suite still reports that it must differ from `--suite`.
+- A CSV suite with a repeated header is an error, including a header that differs only by surrounding whitespace. The loader no longer keeps the last copy, which could change the input and flip the gate. Comparison is case-sensitive, so an `Input` column next to `input` stays unused.
+- Pareto scores, failure-cluster `mean_score_drop` (text, Markdown, and HTML), history `pairwise_win_rate`, baseline-list means, and flaky mean, min, max, and sd add digits when `1.0` and `1 - 1e-8` would otherwise print as the same six decimals. Pareto cost stays at 8 decimals and latency at 6. History `mean_diff` is unchanged.
+- Trend HTML, change-point JSON, matrix reports, risk JSON, ablation JSON, and the selected suite are written atomically. A short write leaves the previous file in place instead of truncating it.
+- An IRT fit whose abilities never leave the start jitter ranks by the observed row means. Identical rows share a rank and a theta, and a lower score is last. A fit that does leave that window keeps its gradient estimates, including equal thetas with distinct ranks. The all-equal response matrix is still labeled uninformative.
+
 ## 0.15.8 — 2026-11-28
 
 ### Fixed

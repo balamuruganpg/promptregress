@@ -1513,6 +1513,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
         run_sources.append(("--pricing", args.pricing))
     _refuse_output_path("--out", args.out, run_sources)
     _refuse_output_path("--junit-xml", args.junit_xml, run_sources)
+    _guard_history(
+        args,
+        run_sources,
+        [("--out", args.out), ("--junit-xml", args.junit_xml)],
+    )
     result = _attach_cost(
         run_suite(
             suite,
@@ -1657,13 +1662,15 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         compare_sources.append(("--pricing", args.pricing))
     if stored is not None and stored_name is not None:
         compare_sources.append(("--baseline-name", baseline_path(stored_name)))
-    for flag, out_path in (
+    report_outputs = (
         ("--report-json", args.report_json),
         ("--report-md", args.report_md),
         ("--report-html", args.report_html),
         ("--junit-xml", args.junit_xml),
-    ):
+    )
+    for flag, out_path in report_outputs:
         _refuse_output_path(flag, out_path, compare_sources)
+    _guard_history(args, compare_sources, list(report_outputs))
     if args.report_json:
         write_json(
             comparison,
@@ -2356,6 +2363,28 @@ def _refuse_output_path(
             continue
         if paths_same_file(text, source_text):
             raise ValueError(f"{flag} must be a different path from {label}")
+
+
+def _guard_history(
+    args: argparse.Namespace,
+    sources: list[tuple[str, object]],
+    outputs: list[tuple[str, object]],
+) -> None:
+    """Keep history off an input, and keep a report off the history file.
+
+    ``run`` and ``compare`` append ``.promptregress/history.jsonl``. That
+    path is an output, so it must not name the suite, the pricing file, or
+    a stored baseline. It is also a file a later command reads, so a report
+    path must not replace it. ``--no-history`` skips the append check and
+    still refuses a report that is the history file. The check uses the
+    same symlink and hard-link rule as :func:`_refuse_output_path` and
+    raises before any report or history write.
+    """
+    history = default_history_path()
+    for flag, path in outputs:
+        _refuse_output_path(flag, path, [("the history file", history)])
+    if not getattr(args, "no_history", False):
+        _refuse_output_path("history file", history, sources)
 
 
 def _write_json(path: str, payload: object) -> None:
