@@ -212,7 +212,8 @@ def compare_runs(
     """Pair cases by id and summarize the candidate-minus-baseline score diff.
 
     Raises ``StatsError`` when either run repeats a case id or the two id
-    sets differ. Per-case rows follow baseline order. A score difference
+    sets differ. Per-case rows follow baseline order. The seeded bootstrap
+    samples differences in descending score order. A score difference
     within ``1e-12`` is a tie and is stored as ``0.0``. Wins are higher
     candidate scores. McNemar's test uses pass/fail flips, not score ties.
 
@@ -319,19 +320,20 @@ def _comparison_diffs(rows: Sequence[PairedRow]) -> tuple[list[float], float]:
     diffs = [row.diff for row in rows]
     peak = max(map(abs, diffs), default=0.0)
     if peak <= 2.0**_DIFF_SCALE_EXPONENT:
-        return diffs, 1.0
+        return sorted(diffs, reverse=True), 1.0
 
     # Two finite binary64 scores can differ by up to twice the largest float.
     # Scaling by a power of two leaves room for sums, squares, and cubes
     # while keeping every difference above the tie threshold in range.
     exponent = 1025 if math.isinf(peak) else math.frexp(peak)[1]
     scale = math.ldexp(1.0, _DIFF_SCALE_EXPONENT - exponent)
-    return [
+    diffs = [
         row.candidate_score * scale - row.baseline_score * scale
         if math.isinf(row.diff)
         else row.diff * scale
         for row in rows
-    ], scale
+    ]
+    return sorted(diffs, reverse=True), scale
 
 
 def _score_summary(

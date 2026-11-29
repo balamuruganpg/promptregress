@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.15.10 — 2026-11-29
+
+### Fixed
+
+- Output paths are checked against inputs, other requested outputs, and the reserved `.promptregress/history.jsonl`. The check includes the file derived from `run --save-baseline` and follows relative aliases, symlinks, and hard links. `compare` checks destinations before starting providers or opening the response cache.
+- `synth` writes its suite atomically. `init` stages both scaffold files before replacing either destination. Atomic replacement preserves the permission bits of existing regular files. `doctor` uses a unique temporary cache probe.
+- The seeded comparison bootstrap is independent of pair order. Per-case reports still show cases in baseline order.
+- IRT uses exact observed row means when the fitted spread stays within the initialization jitter. Equal means share a rank, and a strictly lower row ranks below a higher one even when scores differ by only one float step.
+- `select` computes population variance without rounding the mean first. `audit` counts each comparison file once, including when it is passed through several path aliases.
+- The shared comparison reader rejects duplicate keys, including repeated `passed` values. A malformed history marker produces a named input error. Bayes computes the extreme lower tail using the distance to the integration boundary.
+- The `run`, `ablate`, `select`, `irt`, and `bayes` text reports retain extra digits where rounding can hide a score difference, effect, or probability.
+
 ## 0.15.9 — 2026-11-29
 
 ### Fixed

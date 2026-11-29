@@ -35,9 +35,11 @@ import math
 import random
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from promptregress.gate import _column_places, _fmt_at
 from promptregress.loading import strip_utf8_bom_text
 from promptregress.models import CaseResult, CostEstimate, RunResult
 
@@ -64,6 +66,7 @@ _UNINFORMATIVE_ABILITY = (
     "Ability estimates are uninformative: every model has the same responses. "
     "The table does not rank those models."
 )
+_OBSERVED_ABILITIES = "Ability rankings use observed row means because the fitted spread is small."
 
 
 @dataclass(frozen=True)
@@ -86,8 +89,8 @@ class ModelAbility:
     distinct ranks so the table has a total order, except in two cases.
     When every model gave the same responses, every rank is 1 and the fit
     says the table is uninformative. When the fitted abilities stay inside
-    the start jitter, identical response rows share one rank and one theta,
-    and a lower score ranks last.
+    the start jitter, abilities use centered row means and equal means
+    share one rank and one theta.
     """
 
     model: str
@@ -227,69 +230,26 @@ def response_matrix(
 
 
 def _responses_identical(rows: Sequence[Sequence[float]]) -> bool:
-    """True when at least two models share one response row."""
-    if len(rows) < 2:
-        return False
-    first = rows[0]
-    return all(_same_response(row, first) for row in rows[1:])
+    """True when multiple models all gave the same responses."""
+    return len(rows) > 1 and all(row == rows[0] for row in rows[1:])
 
 
-def _same_response(left: Sequence[float], right: Sequence[float]) -> bool:
-    if len(left) != len(right):
-        return False
-    return all(item == other for item, other in zip(left, right, strict=True))
-
-
-def _abilities_from_rows(rows: Sequence[Sequence[float]]) -> list[float]:
-    """Centered row means. Identical rows share a theta. A lower row is lower.
-
-    The mean of the returned abilities is 0, the same location constraint
-    the gradient fit applies after every step. This is the ranking used
-    when that fit never leaves the start jitter.
-
-    The mean is taken on deviations from the first cell. Adding that mean
-    back onto 1 loses a one-ulp gap (``1 + nextafter(1, 0) / n`` is 1),
-    which would tie the only lower score with the perfect rows.
-    """
-    anchor = rows[0][0]
-    means = [math.fsum(value - anchor for value in row) / len(row) for row in rows]
-    center = math.fsum(means) / len(means)
-    return [mean - center for mean in means]
-
-
-def _ranked_abilities(
-    ability: Sequence[float],
-    model_names: Sequence[str],
-    rows: Sequence[Sequence[float]],
-    *,
-    tie_identical: bool,
+def _abilities_from_rows(
+    rows: Sequence[Sequence[float]], model_names: Sequence[str]
 ) -> list[ModelAbility]:
-    """Highest theta first. Name breaks a tie, ascending.
-
-    ``tie_identical`` gives models with the same response row one rank.
-    Otherwise equal thetas still receive distinct ranks.
-    """
-    order = sorted(range(len(model_names)), key=lambda index: (-ability[index], model_names[index]))
-    if not tie_identical:
-        return [
-            ModelAbility(model=model_names[index], theta=ability[index], rank=rank)
-            for rank, index in enumerate(order, start=1)
-        ]
+    """Rank exact row means and round only after centering the displayed theta."""
+    means = [sum(map(Fraction, row), Fraction()) / len(row) for row in rows]
+    center = sum(means, Fraction()) / len(means)
+    ordered = sorted(zip(means, model_names, strict=True), key=lambda item: (-item[0], item[1]))
     ranked: list[ModelAbility] = []
-    group_row: Sequence[float] | None = None
+    previous = None
     group_rank = 1
-    for position, index in enumerate(order):
-        row = rows[index]
-        if group_row is None or not _same_response(row, group_row):
-            group_rank = position + 1
-            group_row = row
-        ranked.append(ModelAbility(model=model_names[index], theta=ability[index], rank=group_rank))
+    for position, (mean, name) in enumerate(ordered, start=1):
+        if mean != previous:
+            group_rank = position
+            previous = mean
+        ranked.append(ModelAbility(model=name, theta=float(mean - center), rank=group_rank))
     return ranked
-
-
-def _ability_ranks_uninformative(abilities: Sequence[ModelAbility]) -> bool:
-    """True when more than one model was given rank 1 and no other rank."""
-    return len(abilities) > 1 and all(item.rank == 1 for item in abilities)
 
 
 def fit_2pl(
@@ -328,6 +288,7 @@ def fit_2pl(
     discrimination = [1.0 + rng.uniform(-_JITTER, _JITTER) for _ in range(n_cases)]
     difficulty = [rng.uniform(-_JITTER, _JITTER) for _ in range(n_cases)]
     ability = [rng.uniform(-_JITTER, _JITTER) for _ in range(n_models)]
+    start_span = max(ability) - min(ability)
     for _ in range(iterations):
         grad_a = [0.0] * n_cases
         grad_b = [0.0] * n_cases
@@ -378,25 +339,21 @@ def fit_2pl(
         )
         for index in range(n_cases)
     ]
+    details = list(_NOTES)
     if _responses_identical(rows):
         abilities = [ModelAbility(model=name, theta=0.0, rank=1) for name in sorted(model_names)]
-        details = [*_NOTES, _UNINFORMATIVE_ABILITY]
+        details.append(_UNINFORMATIVE_ABILITY)
+    elif max(ability) - min(ability) <= max(_JITTER, start_span):
+        abilities = _abilities_from_rows(rows, model_names)
+        details.append(_OBSERVED_ABILITIES)
     else:
-        # The seed jitters each start by ±_JITTER. On an almost-constant
-        # matrix the steps never leave that window, so identical rows stay
-        # apart and the only lower score is not last. Rank that fit by the
-        # observed row means. A fit that does leave the window keeps the
-        # gradient order, including equal thetas with distinct ranks.
-        identified = max(ability) - min(ability) > _JITTER
-        if not identified:
-            ability = _abilities_from_rows(rows)
-        abilities = _ranked_abilities(
-            ability,
-            model_names,
-            rows,
-            tie_identical=not identified,
+        ordered = sorted(
+            zip(ability, model_names, strict=True), key=lambda item: (-item[0], item[1])
         )
-        details = list(_NOTES)
+        abilities = [
+            ModelAbility(model=name, theta=theta, rank=rank)
+            for rank, (theta, name) in enumerate(ordered, start=1)
+        ]
     return IRTResult(
         cases=cases,
         abilities=abilities,
@@ -490,7 +447,7 @@ def format_irt(result: IRTResult) -> str:
         f"seed={result.seed}",
         "",
     ]
-    if _ability_ranks_uninformative(result.abilities):
+    if _UNINFORMATIVE_ABILITY in result.details:
         lines.append("abilities=uninformative")
     lines.extend(
         [
@@ -498,8 +455,11 @@ def format_irt(result: IRTResult) -> str:
             "| ---: | --- | ---: |",
         ]
     )
+    theta_places = _column_places([ability.theta for ability in result.abilities])
     for ability in result.abilities:
-        lines.append(f"| {ability.rank} | {ability.model} | {ability.theta:.6f} |")
+        lines.append(
+            f"| {ability.rank} | {ability.model} | {_fmt_at(ability.theta, theta_places)} |"
+        )
     lines.extend(
         [
             "",

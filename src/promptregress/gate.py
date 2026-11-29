@@ -303,6 +303,12 @@ def _fmt_at(value: float, places: int) -> str:
     return f"{value:.{places}f}"
 
 
+def _fmt_precise(value: float) -> str:
+    """Keep the usual six places when they recover the standalone value."""
+    text = _fmt(value)
+    return text if float(text) == value else repr(value)
+
+
 def _fmt_vs_zero(value: float) -> str:
     """Format a number with enough decimal places to distinguish it from zero."""
     return _fmt_at(value, _decision_places(value, 0.0))

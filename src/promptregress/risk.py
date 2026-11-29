@@ -51,7 +51,7 @@ from statistics import mean
 
 from promptregress.irt import run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
-from promptregress.loading import strip_utf8_bom_text
+from promptregress.loading import loads_strict_json, strip_utf8_bom_text
 from promptregress.models import CaseResult, Comparison, RunResult
 from promptregress.stats import compare_runs
 
@@ -948,7 +948,7 @@ def _read_json_object(path: Path) -> dict[str, object]:
     if text.strip() == "":
         raise ValueError(f"{path}: file is empty")
     try:
-        payload = json.loads(text)
+        payload = loads_strict_json(text)
     except json.JSONDecodeError as exc:
         if _looks_like_history(text):
             raise ValueError(
@@ -957,10 +957,12 @@ def _read_json_object(path: Path) -> dict[str, object]:
                 "compare --report-json."
             ) from exc
         raise ValueError(f"{path}: invalid JSON: {exc.msg}") from exc
+    except ValueError as exc:
+        raise ValueError(f"{path}: invalid JSON: {exc}") from exc
     if not isinstance(payload, dict):
         raise ValueError(f"{path}: comparison report must be a JSON object")
     if "baseline" not in payload or "candidate" not in payload:
-        if payload.get("command") in {"run", "compare"} and "metrics" in payload:
+        if _is_history_record(payload):
             raise ValueError(
                 f"{path}: this is a history record of headline metrics, not a "
                 "per-case comparison. Pass comparison reports written by "
@@ -970,18 +972,23 @@ def _read_json_object(path: Path) -> dict[str, object]:
     return payload
 
 
+def _is_history_record(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    command = value.get("command")
+    return isinstance(command, str) and command in {"run", "compare"} and "metrics" in value
+
+
 def _looks_like_history(text: str) -> bool:
-    for line in text.splitlines():
+    for line in text.split("\n"):
         raw = line.strip().lstrip("\ufeff")
         if raw == "":
             continue
         try:
-            row = json.loads(raw)
-        except json.JSONDecodeError:
+            row = loads_strict_json(raw)
+        except ValueError:
             return False
-        return (
-            isinstance(row, dict) and row.get("command") in {"run", "compare"} and "metrics" in row
-        )
+        return _is_history_record(row)
     return False
 
 

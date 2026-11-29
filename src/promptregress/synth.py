@@ -27,6 +27,7 @@ from typing import Any
 
 import yaml
 
+from promptregress.junit_xml import atomic_write_text
 from promptregress.loading import load_suite
 from promptregress.models import AssertionSpec, Case, ScoringConfig, Suite
 
@@ -396,7 +397,7 @@ def write_suite(suite: Suite, path: str | Path) -> None:
     suffix = target.suffix.lower()
     text = _render_suite(suite, suffix)
     try:
-        target.write_text(text, encoding="utf-8")
+        atomic_write_text(target, text, create_parents=False)
     except UnicodeEncodeError as exc:
         raise ValueError(f"cannot write suite to {target}: {exc}") from exc
     except OSError as exc:

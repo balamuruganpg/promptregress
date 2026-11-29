@@ -88,7 +88,7 @@ def measure_drift(
             )
         )
     if rows:
-        mean_drift = sum(item.drift for item in rows) / len(rows)
+        mean_drift = math.fsum(item.drift for item in rows) / len(rows)
         max_drift = max(item.drift for item in rows)
     else:
         mean_drift = 0.0

@@ -87,6 +87,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
+from promptregress.gate import _fmt_pair, _fmt_precise
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.models import CaseResult, Comparison, RunResult
 from promptregress.risk import load_comparison
@@ -130,7 +131,7 @@ BAYES_NOTE = (
     "deterministic Gauss-Legendre quadrature. No Monte Carlo draw is used. "
     "seed is stored and is not an input to the math. "
     + BAYES_LIMIT
-    + " Text rounds to 6 decimals. JSON keeps the stored floats."
+    + " Text adds precision near probability boundaries. JSON keeps the stored floats."
 )
 
 
@@ -282,7 +283,11 @@ def bayes_from_path(
 
 
 def format_bayes(result: BayesResult) -> str:
-    """Text report. Ends with a newline. Floats print with 6 decimals."""
+    """Text report with extra precision near the probability boundaries."""
+    worse = _format_probability(result.p_worse)
+    tail = _format_probability(result.p_worse_than_delta)
+    if worse == tail and result.p_worse != result.p_worse_than_delta:
+        worse, tail = _fmt_pair(result.p_worse, result.p_worse_than_delta)
     lines = ["bayes"]
     if result.source is not None:
         lines.append(f"comparison={strip_unpaired_surrogates(result.source)}")
@@ -298,9 +303,9 @@ def format_bayes(result: BayesResult) -> str:
             f"ci_level={result.ci_level:.6f}",
             f"ci_low={_format_difference(result.ci_low)}",
             f"ci_high={_format_difference(result.ci_high)}",
-            f"p_worse={result.p_worse:.6f}",
-            f"delta={result.delta:.6f}",
-            f"p_worse_than_delta={result.p_worse_than_delta:.6f}",
+            f"p_worse={worse}",
+            f"delta={_fmt_precise(result.delta)}",
+            f"p_worse_than_delta={tail}",
             f"seed={result.seed}",
             f"note={result.note}",
         ]
@@ -311,6 +316,11 @@ def format_bayes(result: BayesResult) -> str:
 def _format_difference(value: float) -> str:
     formatted = f"{value:.6f}"
     return "0.000000" if formatted == "-0.000000" else formatted
+
+
+def _format_probability(value: float) -> str:
+    text = f"{value:.6f}"
+    return _fmt_precise(value) if text in {"0.000000", "1.000000"} else text
 
 
 def bayes_to_dict(result: BayesResult) -> dict[str, object]:
@@ -387,18 +397,12 @@ def _prob_d_less_than(
         return _unit_interval(head + tail, "P(d < x)")
 
     def weighted_tail(phi: float) -> float:
-        denom = 2.0 * phi - 1.0
-        if denom >= 0.0:
-            mass = 0.0
-        else:
-            y = x / denom
-            if y >= 1.0:
-                mass = 0.0
-            elif y <= 0.0:
-                mass = 1.0
-            else:
-                # 1 - I_y(c, r) = I_{1-y}(r, c), which keeps a small tail accurate.
-                mass = regularized_incomplete_beta(1.0 - y, alpha_rest, alpha_disc)
+        # Compute 1 - x / (2φ - 1) as a distance to the integration boundary.
+        # Subtracting the ratio from 1 would lose that distance near x = -1.
+        if phi >= phi0:
+            return 0.0
+        complement = 2.0 * (phi0 - phi) / (1.0 - 2.0 * phi)
+        mass = regularized_incomplete_beta(complement, alpha_rest, alpha_disc)
         return _beta_pdf(phi, alpha01, alpha10) * mass
 
     total = _phi_integral(weighted_tail, 0.0, phi0, alpha01, alpha10)

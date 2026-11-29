@@ -32,7 +32,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from promptregress.loading import strip_utf8_bom_text
+from promptregress.loading import loads_strict_json, strip_utf8_bom_text
 from promptregress.risk import load_comparison
 from promptregress.stats import cohens_dz
 
@@ -257,9 +257,11 @@ def _read_json_payload(target: Path) -> object:
     except UnicodeError as exc:
         raise ValueError(f"{target}: not valid UTF-8: {exc}") from exc
     try:
-        payload: object = json.loads(text)
+        payload: object = loads_strict_json(text)
     except json.JSONDecodeError as exc:
         raise ValueError(f"{target}: invalid JSON: {exc.msg}") from exc
+    except ValueError as exc:
+        raise ValueError(f"{target}: invalid JSON: {exc}") from exc
     return payload
 
 

@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from promptregress.cache import ResponseCache
+from promptregress.gate import _column_places, _fmt_at, _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.models import RunResult, Suite
 from promptregress.providers import Provider
@@ -259,11 +260,12 @@ def format_ablation(report: AblationReport) -> str:
     full prompt, the bootstrap interval, and how many cases changed. Case
     ids follow on the next line when at least one changed.
     """
+    mean_places = _column_places([report.full_mean, *(impact.mean for impact in report.sections)])
     lines = [
         "ablation",
         f"suite={_clean(report.suite_name)}",
         f"n_cases={report.n_cases}",
-        f"full_mean={_fmt(report.full_mean)}",
+        f"full_mean={_fmt_at(_num(report.full_mean), mean_places)}",
         f"preamble_chars={report.preamble_chars}",
         f"n_boot={report.n_boot}",
         f"seed={report.seed}",
@@ -272,10 +274,13 @@ def format_ablation(report: AblationReport) -> str:
         f"note={ABLATION_NOTE}",
     ]
     for impact in report.sections:
+        ci_places = _column_places([impact.ci_low, impact.ci_high])
+        lower = _fmt_at(_num(impact.ci_low), ci_places)
+        upper = _fmt_at(_num(impact.ci_high), ci_places)
         lines.append(
-            f"- {_clean(impact.name)} mean={_fmt(impact.mean)} "
+            f"- {_clean(impact.name)} mean={_fmt_at(_num(impact.mean), mean_places)} "
             f"delta={_fmt(impact.delta)} "
-            f"ci=[{_fmt(impact.ci_low)}, {_fmt(impact.ci_high)}] "
+            f"ci=[{lower}, {upper}] "
             f"cases_affected={len(impact.cases_affected)}"
         )
         if impact.cases_affected:
@@ -438,5 +443,4 @@ def _num(value: float) -> float:
 
 
 def _fmt(value: float) -> str:
-    """Six decimal places, and ``0.000000`` rather than ``-0.000000``."""
-    return f"{_num(value):.6f}"
+    return _fmt_vs_zero(_num(value))

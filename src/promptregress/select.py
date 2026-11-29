@@ -15,9 +15,9 @@ Let ``n`` be the number of observations.
   whose candidate failed.
 - ``candidate_variance`` is the population variance of the candidate scores.
   The mean is ``sum(scores) / n``. The variance is
-  ``sum((score - mean) ** 2) / n``. One observation has variance 0. Both
-  sums are ``math.fsum`` of the values sorted ascending, so the order of
-  the comparison files does not change the result.
+  ``sum((score - mean) ** 2) / n``. One observation has variance 0. The
+  calculation retains precision for scores that differ by a few float steps
+  and is independent of comparison file order.
 - ``variance_component = candidate_variance / 0.25``. ``0.25`` is the
   population variance of a fair coin on ``{0, 1}``, which is the maximum
   population variance of values in ``[0, 1]``. Scores outside ``[0, 1]``
@@ -65,10 +65,12 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from statistics import pvariance
 from typing import Any
 
 import yaml
 
+from promptregress.gate import _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import load_suite, strip_utf8_bom_text
 from promptregress.models import Comparison, PairedRow, Suite
@@ -89,8 +91,8 @@ SELECT_NOTE = (
     "baseline passed and the candidate failed. candidate_variance is the "
     "population variance of the candidate scores: the sum of squared "
     "deviations from their mean, divided by the number of observations. One "
-    "observation has variance 0. Both sums are math.fsum of the values sorted "
-    "ascending, so comparison order does not change the score. 0.25 is the "
+    "observation has variance 0. Variance retains precision for nearly equal "
+    "scores and is independent of comparison order. 0.25 is the "
     "population variance of a fair coin on {0, 1}, the maximum population "
     "variance of values in [0, 1]. Scores outside [0, 1] can push "
     "candidate_variance / 0.25 above 1. The priority is not clamped. "
@@ -108,7 +110,7 @@ SELECT_NOTE = (
     "ignored, counted once, and listed in code-point order. The seed is "
     "stored on the report and is not an input to the formula. "
     f"{SELECT_LIMIT} "
-    "The ranking does not change the gate. The text rounds to 6 decimals. "
+    "The ranking does not change the gate. Text adds digits for small nonzero values. "
     "JSON keeps the stored floats."
 )
 
@@ -255,7 +257,7 @@ def select_suite(
 def format_selection(report: Selection) -> str:
     """Text report. Ends with a newline.
 
-    Floats print with 6 decimals. A case with no history prints ``-`` for
+    Small nonzero values get extra digits. A case with no history prints ``-`` for
     each component. Ignored history ids print as a comma-separated list,
     or ``none``.
     """
@@ -319,7 +321,7 @@ def _format_case(item: CasePriority) -> str:
 def _fmt(value: float | None) -> str:
     if value is None:
         return "-"
-    return f"{value:.6f}"
+    return _fmt_vs_zero(value)
 
 
 def _case_to_dict(item: CasePriority) -> dict[str, object]:
@@ -489,12 +491,11 @@ def _priority_for(case_id: str, rows: tuple[_Observation, ...]) -> CasePriority:
 
 
 def _population_variance(values: Sequence[float]) -> float:
-    """Population variance. Sums are ``math.fsum`` of the values sorted ascending."""
-    count = len(values)
-    if count == 0:
-        raise ValueError("variance needs at least one score")
-    mean = _mean_of(values)
-    return _mean_of([_square(value - mean) for value in values])
+    """Use the exact float ratios so a rounded mean cannot distort variance."""
+    try:
+        return pvariance(values)
+    except OverflowError:
+        return math.inf
 
 
 def _mean_of(values: Sequence[float]) -> float:
@@ -518,14 +519,6 @@ def _mean_of(values: Sequence[float]) -> float:
             return math.fsum(value / count for value in ordered)
         except OverflowError:
             return math.inf
-
-
-def _square(value: float) -> float:
-    """``value ** 2``. A square outside the float range is infinity."""
-    try:
-        return value**2
-    except OverflowError:
-        return math.inf
 
 
 def _rank_key(item: CasePriority) -> tuple[int, float, str]:

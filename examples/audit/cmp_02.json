@@ -401,7 +401,7 @@
     ]
   },
   "mean_diff": -0.25,
-  "ci_low": -0.75,
+  "ci_low": -0.625,
   "ci_high": 0.25,
   "alpha": 0.05,
   "ci_method": "percentile",
@@ -521,7 +521,7 @@
   "gate": {
     "passed": false,
     "reasons": [
-      "FAIL regression: upper bound exceeds max_regression (mean_diff -0.250000, 95% CI [-0.750000, 0.250000], regression upper bound 0.750000, max_regression 0.000000).",
+      "FAIL regression: upper bound exceeds max_regression (mean_diff -0.250000, 95% CI [-0.625000, 0.250000], regression upper bound 0.625000, max_regression 0.000000).",
       "PASS pass rate: candidate meets the minimum (candidate pass rate 0.375000, minimum 0.000000).",
       "PASS significance: require_significant is off."
     ]

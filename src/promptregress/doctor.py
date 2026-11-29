@@ -3,6 +3,7 @@
 import importlib.metadata
 import os
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -84,9 +85,9 @@ def cache_check(directory: Path | None = None) -> Check:
     target = default_cache_dir() if directory is None else Path(directory)
     try:
         target.mkdir(parents=True, exist_ok=True)
-        probe = target / ".doctor-write-probe"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink()
+        with tempfile.NamedTemporaryFile(dir=target, prefix=".doctor-write-probe-") as probe:
+            probe.write(b"ok")
+            probe.flush()
     except OSError as exc:
         return Check("cache", False, f"{target} not writable ({exc.__class__.__name__})")
     return Check("cache", True, f"{target} writable")

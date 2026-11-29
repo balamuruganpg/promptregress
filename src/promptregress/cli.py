@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import sys
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,6 @@ from promptregress.baseline import (
     list_baselines,
     load_baseline,
     save_baseline,
-    validate_baseline_name,
 )
 from promptregress.bayes import (
     DEFAULT_DELTA,
@@ -57,7 +57,7 @@ from promptregress.cluster import FailureCluster, cluster_failures, make_embedde
 from promptregress.doctor import run_doctor
 from promptregress.drift import measure_drift, with_drift
 from promptregress.flaky import analyze_baselines, failing_cases, flaky_to_dict, format_flaky
-from promptregress.gate import GateVerdict, evaluate_gate, evaluate_run_budgets
+from promptregress.gate import GateVerdict, _fmt_precise, evaluate_gate, evaluate_run_budgets
 from promptregress.history import (
     append_history,
     default_history_path,
@@ -72,6 +72,7 @@ from promptregress.history import (
 from promptregress.irt import fit_runs, format_irt, irt_to_dict, load_run_report
 from promptregress.junit_xml import (
     atomic_write_text,
+    atomic_write_texts,
     paths_same_file,
     strip_unpaired_surrogates,
     write_compare_junit,
@@ -1490,11 +1491,12 @@ def _add_provider_flags(parser: argparse.ArgumentParser) -> None:
 
 def _cmd_init(directory: str) -> int:
     root = Path(directory)
-    root.mkdir(parents=True, exist_ok=True)
     suite_path = root / "suite.json"
     config_path = root / "promptregress.yaml"
-    suite_path.write_text(json.dumps(_INIT_SUITE, indent=2) + "\n", encoding="utf-8")
-    config_path.write_text(_INIT_CONFIG, encoding="utf-8")
+    _guard_outputs([("suite.json", suite_path), ("promptregress.yaml", config_path)])
+    atomic_write_texts(
+        {suite_path: json.dumps(_INIT_SUITE, indent=2) + "\n", config_path: _INIT_CONFIG}
+    )
     print(f"Wrote {suite_path}")
     print(f"Wrote {config_path}")
     return 0
@@ -1502,22 +1504,19 @@ def _cmd_init(directory: str) -> int:
 
 def _cmd_run(args: argparse.Namespace) -> int:
     baseline_name = None if args.save_baseline is None else str(args.save_baseline)
+    run_sources: list[tuple[str, object]] = [("--suite", args.suite)]
+    if getattr(args, "pricing", None):
+        run_sources.append(("--pricing", args.pricing))
+    outputs: list[tuple[str, object]] = [("--out", args.out), ("--junit-xml", args.junit_xml)]
     if baseline_name is not None:
-        validate_baseline_name(baseline_name)
+        outputs.append(("--save-baseline", baseline_path(baseline_name)))
+    _guard_outputs(outputs, run_sources)
+    if not args.no_history:
+        _refuse_output_path("history file", default_history_path(), run_sources)
     suite = load_suite(str(args.suite))
     provider = _build_provider(args)
     cache = _cache_from_args(args)
     prices = _pricing_from_args(args)
-    run_sources: list[tuple[str, object]] = [("--suite", args.suite)]
-    if getattr(args, "pricing", None):
-        run_sources.append(("--pricing", args.pricing))
-    _refuse_output_path("--out", args.out, run_sources)
-    _refuse_output_path("--junit-xml", args.junit_xml, run_sources)
-    _guard_history(
-        args,
-        run_sources,
-        [("--out", args.out), ("--junit-xml", args.junit_xml)],
-    )
     result = _attach_cost(
         run_suite(
             suite,
@@ -1577,6 +1576,22 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     if stored_name is not None:
         stored = load_baseline(stored_name)
         ensure_baseline_matches(stored, suite, stored_name)
+    compare_sources: list[tuple[str, object]] = [("--suite", args.suite)]
+    if getattr(args, "pricing", None):
+        compare_sources.append(("--pricing", args.pricing))
+    if stored_name is not None:
+        compare_sources.append(("--baseline-name", baseline_path(stored_name)))
+    _guard_outputs(
+        [
+            ("--report-json", args.report_json),
+            ("--report-md", args.report_md),
+            ("--report-html", args.report_html),
+            ("--junit-xml", args.junit_xml),
+        ],
+        compare_sources,
+    )
+    if not args.no_history:
+        _refuse_output_path("history file", default_history_path(), compare_sources)
     provider = _build_provider(args)
     cache = _cache_from_args(args)
     workers = int(args.workers)
@@ -1657,20 +1672,6 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             embedder=embedder,
             seed=int(args.seed),
         )
-    compare_sources: list[tuple[str, object]] = [("--suite", args.suite)]
-    if getattr(args, "pricing", None):
-        compare_sources.append(("--pricing", args.pricing))
-    if stored is not None and stored_name is not None:
-        compare_sources.append(("--baseline-name", baseline_path(stored_name)))
-    report_outputs = (
-        ("--report-json", args.report_json),
-        ("--report-md", args.report_md),
-        ("--report-html", args.report_html),
-        ("--junit-xml", args.junit_xml),
-    )
-    for flag, out_path in report_outputs:
-        _refuse_output_path(flag, out_path, compare_sources)
-    _guard_history(args, compare_sources, list(report_outputs))
     if args.report_json:
         write_json(
             comparison,
@@ -1729,8 +1730,9 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
         ("--suite", args.suite),
         ("the matrix file", args.matrix),
     ]
-    _refuse_output_path("--report-json", args.report_json, matrix_sources)
-    _refuse_output_path("--report-md", args.report_md, matrix_sources)
+    _guard_outputs(
+        [("--report-json", args.report_json), ("--report-md", args.report_md)], matrix_sources
+    )
     entries = [(config, _provider_for_matrix(config, args)) for config in configs]
     result = run_matrix(
         suite,
@@ -1752,7 +1754,7 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
 
 def _cmd_ablate(args: argparse.Namespace) -> int:
     suite = load_suite(str(args.suite))
-    _refuse_output_path("--out", args.out, [("--suite", args.suite)])
+    _guard_outputs([("--out", args.out)], [("--suite", args.suite)])
     provider = _build_provider(args)
     report = ablate(
         suite,
@@ -1785,6 +1787,7 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
         print(format_baseline_table(baselines), end="")
         return 0
     if args.baseline_command == "delete":
+        _guard_outputs([("baseline to delete", baseline_path(str(args.name)))])
         delete_baseline(str(args.name))
         print(f"deleted baseline {args.name}")
         return 0
@@ -1799,11 +1802,10 @@ def _cmd_flaky(args: argparse.Namespace) -> int:
     report = analyze_baselines(suite_name, warnings=warnings)
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
-    if args.out and baselines_dir().is_dir():
-        stored = sorted(baselines_dir().glob("*.json"))
-        _refuse_output_path(
-            "--out",
-            args.out,
+    if args.out:
+        stored = sorted(baselines_dir().glob("*.json")) if baselines_dir().is_dir() else []
+        _guard_outputs(
+            [("--out", args.out)],
             [("the stored baselines", path) for path in stored],
         )
     print(format_flaky(report), end="")
@@ -1875,9 +1877,8 @@ def _cmd_audit(args: argparse.Namespace) -> int:
         )
     if all(comparisons):
         if args.out:
-            _refuse_output_path(
-                "--out",
-                args.out,
+            _guard_outputs(
+                [("--out", args.out)],
                 [("the input reports", path) for path in paths],
             )
         report = audit_comparison_files(paths)
@@ -1911,7 +1912,7 @@ def _cmd_history(args: argparse.Namespace) -> int:
 
 
 def _cmd_changepoint(args: argparse.Namespace) -> int:
-    _refuse_output_path("--out", args.out, [("the history file", _history_file(args))])
+    _guard_outputs([("--out", args.out)], [("the history file", _history_file(args))])
     records, notes = load_history(None if args.file is None else str(args.file))
     for note in notes:
         print(f"warning: {note}", file=sys.stderr)
@@ -1931,7 +1932,7 @@ def _cmd_changepoint(args: argparse.Namespace) -> int:
 
 
 def _cmd_trend(args: argparse.Namespace) -> int:
-    _refuse_output_path("--out", args.out, [("the history file", _history_file(args))])
+    _guard_outputs([("--out", args.out)], [("the history file", _history_file(args))])
     records, notes = load_history(None if args.file is None else str(args.file))
     for note in notes:
         print(f"warning: {note}", file=sys.stderr)
@@ -1947,7 +1948,7 @@ def _cmd_trend(args: argparse.Namespace) -> int:
 
 def _cmd_calibrate(args: argparse.Namespace) -> int:
     examples = load_calibration_jsonl(str(args.data))
-    _refuse_output_path("--out", args.out, [("--data", args.data)])
+    _guard_outputs([("--out", args.out)], [("--data", args.data)])
     judge = _build_judge(args)
     report = calibrate_examples(
         examples,
@@ -1963,11 +1964,10 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
 
 
 def _cmd_pareto(args: argparse.Namespace) -> int:
+    _guard_outputs([("--out", args.out)], [("the input reports", path) for path in args.reports])
     report = pareto_from_files([str(path) for path in args.reports])
     payload = pareto_to_dict(report)
     if args.out:
-        if any(paths_same_file(str(args.out), str(path)) for path in args.reports):
-            raise ValueError("--out must be a different path from the input reports")
         write_pareto_json(payload, str(args.out))
     if args.json:
         print(json.dumps(payload, indent=2, allow_nan=False))
@@ -1977,6 +1977,7 @@ def _cmd_pareto(args: argparse.Namespace) -> int:
 
 
 def _cmd_select(args: argparse.Namespace) -> int:
+    _guard_outputs([("--out", args.out)])
     report = select_suite(
         args.suite,
         [str(path) for path in args.comparisons],
@@ -1998,7 +1999,7 @@ def _cmd_risk(args: argparse.Namespace) -> int:
     ]
     if args.target is not None:
         risk_sources.append(("--target", args.target))
-    _refuse_output_path("--out", args.out, risk_sources)
+    _guard_outputs([("--out", args.out)], risk_sources)
     comparisons = [load_comparison(str(path)) for path in args.comparisons]
     target = None if args.target is None else load_comparison(str(args.target))
     top = args.top
@@ -2044,6 +2045,7 @@ def _cmd_risk(args: argparse.Namespace) -> int:
 
 
 def _cmd_synth(args: argparse.Namespace) -> int:
+    _guard_outputs([("--out", args.out)])
     summary = synth_to_path(
         args.suite,
         args.out,
@@ -2057,9 +2059,8 @@ def _cmd_synth(args: argparse.Namespace) -> int:
 
 def _cmd_irt(args: argparse.Namespace) -> int:
     runs = [load_run_report(str(path)) for path in args.reports]
-    _refuse_output_path(
-        "--out",
-        args.out,
+    _guard_outputs(
+        [("--out", args.out)],
         [("the input reports", path) for path in args.reports],
     )
     result = fit_runs(
@@ -2075,11 +2076,10 @@ def _cmd_irt(args: argparse.Namespace) -> int:
 
 
 def _cmd_bayes(args: argparse.Namespace) -> int:
+    _guard_outputs([("--out", args.out)], [("the comparison file", args.comparison)])
     result = bayes_from_path(str(args.comparison), delta=float(args.delta), seed=int(args.seed))
     payload = bayes_to_dict(result)
     if args.out:
-        if paths_same_file(str(args.out), str(args.comparison)):
-            raise ValueError("--out must be a different path from the comparison file")
         write_bayes_json(payload, str(args.out))
     if args.json:
         print(json.dumps(payload, indent=2, allow_nan=False))
@@ -2093,8 +2093,7 @@ def _cmd_power(args: argparse.Namespace) -> int:
         raise ValueError("power requires --effect or --from-report")
     if args.effect is not None and args.from_report is not None:
         raise ValueError("pass only one of --effect and --from-report")
-    if args.from_report is not None:
-        _refuse_output_path("--out", args.out, [("--from-report", args.from_report)])
+    _guard_outputs([("--out", args.out)], [("--from-report", args.from_report)])
     alpha = float(args.alpha)
     achieved = None
     observed = None
@@ -2175,7 +2174,7 @@ def _attach_cost(
 def _run_summary(result: RunResult) -> str:
     text = (
         f"suite={result.suite_name} config={result.config_name} "
-        f"mean_score={result.mean_score:.6f} pass_rate={result.pass_rate:.6f} "
+        f"mean_score={_fmt_precise(result.mean_score)} pass_rate={result.pass_rate:.6f} "
         f"cases={result.n_cases} "
         f"mean_latency_ms={result.mean_latency_ms:.6f} "
         f"p95_latency_ms={result.p95_latency_ms:.6f} "
@@ -2343,7 +2342,7 @@ def _history_file(args: argparse.Namespace) -> str:
 def _refuse_output_path(
     flag: str,
     output: object,
-    sources: list[tuple[str, object]],
+    sources: Sequence[tuple[str, object]],
 ) -> None:
     """Refuse an output path that names a file this command read.
 
@@ -2365,26 +2364,15 @@ def _refuse_output_path(
             raise ValueError(f"{flag} must be a different path from {label}")
 
 
-def _guard_history(
-    args: argparse.Namespace,
-    sources: list[tuple[str, object]],
-    outputs: list[tuple[str, object]],
+def _guard_outputs(
+    outputs: Sequence[tuple[str, object]],
+    sources: Sequence[tuple[str, object]] = (),
 ) -> None:
-    """Keep history off an input, and keep a report off the history file.
-
-    ``run`` and ``compare`` append ``.promptregress/history.jsonl``. That
-    path is an output, so it must not name the suite, the pricing file, or
-    a stored baseline. It is also a file a later command reads, so a report
-    path must not replace it. ``--no-history`` skips the append check and
-    still refuses a report that is the history file. The check uses the
-    same symlink and hard-link rule as :func:`_refuse_output_path` and
-    raises before any report or history write.
-    """
-    history = default_history_path()
+    """Keep each output distinct from inputs, reserved history, and other outputs."""
+    reserved = [*sources, ("the history file", default_history_path())]
     for flag, path in outputs:
-        _refuse_output_path(flag, path, [("the history file", history)])
-    if not getattr(args, "no_history", False):
-        _refuse_output_path("history file", history, sources)
+        _refuse_output_path(flag, path, reserved)
+        reserved.append((flag, path))
 
 
 def _write_json(path: str, payload: object) -> None:

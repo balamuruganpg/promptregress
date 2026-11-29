@@ -437,15 +437,23 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
     The loader is :func:`promptregress.risk.load_comparison`. A file that
     is not a comparison, a non-finite score, or unpairable cases raises
     ``ValueError``. Fewer than :data:`MIN_CONFIGS` distinct configs or
-    :data:`MIN_CASES` cases raises ``ValueError``.
+    :data:`MIN_CASES` cases raises ``ValueError``. Each file counts once,
+    including when multiple input paths name the same file.
     """
     if isinstance(paths, (str, bytes)):
         raise ValueError("paths must be a sequence of comparison files")
-    listed = [str(path) for path in paths]
-    if not listed:
+    if not paths:
         raise ValueError("suite audit needs at least one comparison report")
+    listed: list[str] = []
+    seen: set[tuple[int, int]] = set()
     reports = []
-    for path in listed:
+    for path in paths:
+        info = Path(path).stat()
+        identity = (info.st_dev, info.st_ino)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        listed.append(str(path))
         comparison = load_comparison(path)
         reports.append((comparison.baseline, comparison.candidate))
     names = _pooled_config_names([[run.config_name for run in runs] for runs in reports])

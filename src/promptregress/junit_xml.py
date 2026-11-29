@@ -70,11 +70,14 @@ those characters are not meaningful in JUnit names. Non-finite or negative
 latency is exported as ``time="0.000000"``.
 """
 
+import errno
 import math
 import os
 import re
+import stat
 import tempfile
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
 from io import BytesIO
 from pathlib import Path
 from xml.etree.ElementTree import Element, ElementTree, SubElement, indent
@@ -125,23 +128,41 @@ def atomic_write_text(
     which CSV output needs. ``create_parents`` is false for writers that
     refuse to create a missing directory.
     """
-    target = Path(path)
-    if create_parents:
-        target.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, tmp_name = tempfile.mkstemp(
-        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
-    )
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline=newline) as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, target)
-    except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink()
-        raise
+    atomic_write_texts({Path(path): text}, newline=newline, create_parents=create_parents)
+
+
+def atomic_write_texts(
+    files: Mapping[Path, str],
+    *,
+    newline: str | None = None,
+    create_parents: bool = True,
+) -> None:
+    """Stage every file before replacing any destination, one rename per file."""
+    with ExitStack() as cleanup:
+        staged: dict[Path, Path] = {}
+        for target, text in files.items():
+            if create_parents:
+                target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                mode = target.lstat().st_mode
+            except FileNotFoundError:
+                mode = 0
+            if stat.S_ISDIR(mode):
+                raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(target))
+            descriptor, tmp_name = tempfile.mkstemp(
+                prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+            )
+            tmp_path = Path(tmp_name)
+            cleanup.callback(tmp_path.unlink, missing_ok=True)
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline=newline) as handle:
+                handle.write(text)
+                handle.flush()
+                if stat.S_ISREG(mode):
+                    tmp_path.chmod(stat.S_IMODE(mode))
+                os.fsync(handle.fileno())
+            staged[target] = tmp_path
+        for target, tmp_path in staged.items():
+            os.replace(tmp_path, target)
 
 
 def paths_same_file(left: str | Path, right: str | Path) -> bool:
