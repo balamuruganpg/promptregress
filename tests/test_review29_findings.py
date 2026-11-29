@@ -59,9 +59,7 @@ def _passing(suite: Path) -> list[str]:
     ]
 
 
-def _invoke(
-    argv: list[str], capsys: pytest.CaptureFixture[str]
-) -> tuple[int, str, str]:
+def _invoke(argv: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
     code = main(argv)
     captured = capsys.readouterr()
     return code, captured.out, captured.err
@@ -233,8 +231,7 @@ def test_history_is_inside_same_file_protection(
     Path(".promptregress").mkdir()
     history = Path(".promptregress") / "history.jsonl"
     history.write_text(
-        json.dumps({"timestamp": "t0", "command": "run", "metrics": {"mean_score": 1.0}})
-        + "\n",
+        json.dumps({"timestamp": "t0", "command": "run", "metrics": {"mean_score": 1.0}}) + "\n",
         encoding="utf-8",
     )
     planted_bytes = history.read_bytes()

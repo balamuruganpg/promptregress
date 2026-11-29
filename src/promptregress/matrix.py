@@ -17,8 +17,8 @@ from typing import Any
 import yaml
 
 from promptregress.cache import ResponseCache
-from promptregress.junit_xml import atomic_write_text
 from promptregress.gate import _decision_places, _fmt_vs_zero
+from promptregress.junit_xml import atomic_write_text
 from promptregress.loading import loads_strict_yaml, strip_utf8_bom_text
 from promptregress.models import RunResult, Suite
 from promptregress.providers import Provider, provider_model_name

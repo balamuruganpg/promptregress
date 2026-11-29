@@ -135,11 +135,7 @@ def format_flaky(report: FlakyReport) -> str:
         return report.message + "\n"
     header = ("case", "runs", "flips", "flip_rate", "mean", "sd", "min", "max", "note")
     score_places = _column_places(
-        [
-            value
-            for case in report.cases
-            for value in (case.mean, case.minimum, case.maximum)
-        ]
+        [value for case in report.cases for value in (case.mean, case.minimum, case.maximum)]
     )
     sd_places = _column_places([case.sd for case in report.cases])
     body = [_case_cells(case, score_places, sd_places) for case in report.cases]
