@@ -53,10 +53,12 @@ process exits 1 when any finding is an error. Warnings alone exit 0.
 import heapq
 import json
 import math
+import os
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from hashlib import sha256
 from itertools import combinations
 from pathlib import Path
 from typing import Literal
@@ -66,7 +68,7 @@ from promptregress.junit_xml import strip_unpaired_surrogates
 from promptregress.loading import SuiteError, load_suite, strip_utf8_bom_text
 from promptregress.models import AssertionSpec, Case, CaseResult, RunResult
 from promptregress.report import _pooled_config_names
-from promptregress.risk import load_comparison
+from promptregress.risk import _comparison_from_bytes
 from promptregress.scorers import SCORERS, load_scorer_plugins
 
 Severity = Literal["error", "warning"]
@@ -434,11 +436,11 @@ def is_comparison_report(path: str | Path) -> bool:
 def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
     """Load comparison reports and audit the pooled configs.
 
-    The loader is :func:`promptregress.risk.load_comparison`. A file that
+    Uses the same parser as :func:`promptregress.risk.load_comparison`. A file that
     is not a comparison, a non-finite score, or unpairable cases raises
     ``ValueError``. Fewer than :data:`MIN_CONFIGS` distinct configs or
-    :data:`MIN_CASES` cases raises ``ValueError``. Each file counts once,
-    including when multiple input paths name the same file.
+    :data:`MIN_CASES` cases raises ``ValueError``. Each report counts once,
+    including copies with identical contents and multiple paths to the same file.
     """
     if isinstance(paths, (str, bytes)):
         raise ValueError("paths must be a sequence of comparison files")
@@ -446,15 +448,23 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
         raise ValueError("suite audit needs at least one comparison report")
     listed: list[str] = []
     seen: set[tuple[int, int]] = set()
+    seen_contents: set[bytes] = set()
     reports = []
     for path in paths:
-        info = Path(path).stat()
-        identity = (info.st_dev, info.st_ino)
-        if identity in seen:
+        target = Path(path)
+        with target.open("rb") as handle:
+            info = os.fstat(handle.fileno())
+            identity = (info.st_dev, info.st_ino)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            data = handle.read()
+        digest = sha256(data).digest()
+        if digest in seen_contents:
             continue
-        seen.add(identity)
+        seen_contents.add(digest)
         listed.append(str(path))
-        comparison = load_comparison(path)
+        comparison = _comparison_from_bytes(target, data)
         reports.append((comparison.baseline, comparison.candidate))
     names = _pooled_config_names([[run.config_name for run in runs] for runs in reports])
     entries = [

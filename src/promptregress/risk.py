@@ -49,6 +49,7 @@ from fractions import Fraction
 from pathlib import Path
 from statistics import mean
 
+from promptregress.history import is_history_record
 from promptregress.irt import run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import loads_strict_json, strip_utf8_bom_text
@@ -414,7 +415,11 @@ def load_comparison(path: str | Path) -> Comparison:
     produce an oversized difference.
     """
     target = Path(path)
-    payload = _read_json_object(target)
+    return _comparison_from_bytes(target, target.read_bytes())
+
+
+def _comparison_from_bytes(target: Path, data: bytes) -> Comparison:
+    payload = _parse_comparison_json(target, data)
     baseline = _run_side(payload, "baseline", target)
     candidate = _run_side(payload, "candidate", target)
     # Validate before compare_runs so a non-finite score fails here, with
@@ -940,11 +945,12 @@ def _holdout_fraction(value: float) -> float:
     return number
 
 
-def _read_json_object(path: Path) -> dict[str, object]:
+def _parse_comparison_json(path: Path, data: bytes) -> dict[str, object]:
     try:
-        text = strip_utf8_bom_text(path.read_text(encoding="utf-8-sig"))
+        text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     except UnicodeError as exc:
         raise ValueError(f"{path}: not valid UTF-8: {exc}") from exc
+    text = strip_utf8_bom_text(text)
     if text.strip() == "":
         raise ValueError(f"{path}: file is empty")
     try:
@@ -962,7 +968,7 @@ def _read_json_object(path: Path) -> dict[str, object]:
     if not isinstance(payload, dict):
         raise ValueError(f"{path}: comparison report must be a JSON object")
     if "baseline" not in payload or "candidate" not in payload:
-        if _is_history_record(payload):
+        if is_history_record(payload):
             raise ValueError(
                 f"{path}: this is a history record of headline metrics, not a "
                 "per-case comparison. Pass comparison reports written by "
@@ -970,13 +976,6 @@ def _read_json_object(path: Path) -> dict[str, object]:
             )
         raise ValueError(f"{path}: expected a comparison report with baseline and candidate")
     return payload
-
-
-def _is_history_record(value: object) -> bool:
-    if not isinstance(value, dict):
-        return False
-    command = value.get("command")
-    return isinstance(command, str) and command in {"run", "compare"} and "metrics" in value
 
 
 def _looks_like_history(text: str) -> bool:
@@ -988,7 +987,7 @@ def _looks_like_history(text: str) -> bool:
             row = loads_strict_json(raw)
         except ValueError:
             return False
-        return _is_history_record(row)
+        return is_history_record(row)
     return False
 
 

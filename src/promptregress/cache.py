@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import stat
 import tempfile
 import threading
 from dataclasses import dataclass
@@ -117,8 +118,7 @@ class ResponseCache:
         prompt_tokens = _require_tokens(prompt_tokens, "prompt_tokens")
         completion_tokens = _require_tokens(completion_tokens, "completion_tokens")
         total_tokens = _require_tokens(total_tokens, "total_tokens")
-        digest = self.key(provider_name, model, prompt)
-        final_path = self.directory / f"{digest}.json"
+        path = self._path(provider_name, model, prompt)
         payload = {
             "provider": provider_name,
             "model": model,
@@ -129,7 +129,7 @@ class ResponseCache:
             "total_tokens": total_tokens,
         }
         descriptor, tmp_name = tempfile.mkstemp(
-            prefix=f".{digest[:12]}.",
+            prefix=f".{path.stem[:12]}.",
             suffix=".tmp",
             dir=self.directory,
         )
@@ -140,11 +140,15 @@ class ResponseCache:
                 handle.flush()
                 os.fsync(handle.fileno())
             with self._lock:
-                os.replace(tmp_path, final_path)
-        except Exception:
-            if tmp_path.exists():
-                tmp_path.unlink()
-            raise
+                try:
+                    mode = path.lstat().st_mode
+                except FileNotFoundError:
+                    mode = 0
+                if stat.S_ISREG(mode):
+                    tmp_path.chmod(stat.S_IMODE(mode))
+                os.replace(tmp_path, path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
     def _path(self, provider_name: str, model: str, prompt: str) -> Path:
         return self.directory / f"{self.key(provider_name, model, prompt)}.json"

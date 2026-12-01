@@ -347,6 +347,7 @@ def _ablate_parsed(
             samples=samples,
         )
         diffs, affected = _paired_diffs(full, ablated)
+        diffs.sort(reverse=True)
         ci_low, ci_high = paired_bootstrap_ci(
             diffs,
             n_boot=n_boot,

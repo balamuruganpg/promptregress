@@ -74,8 +74,8 @@ from promptregress.junit_xml import (
     atomic_write_text,
     atomic_write_texts,
     paths_same_file,
+    render_compare_junit,
     strip_unpaired_surrogates,
-    write_compare_junit,
     write_run_junit,
 )
 from promptregress.loading import SuiteError, load_suite, suite_schema_path
@@ -113,7 +113,13 @@ from promptregress.providers import (
     ProviderError,
     provider_model_name,
 )
-from promptregress.report import format_text, write_html, write_json, write_markdown, write_run_json
+from promptregress.report import (
+    format_text,
+    render_html,
+    render_json,
+    render_markdown,
+    write_run_json,
+)
 from promptregress.risk import (
     RiskRefusal,
     format_refusal,
@@ -1510,9 +1516,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     outputs: list[tuple[str, object]] = [("--out", args.out), ("--junit-xml", args.junit_xml)]
     if baseline_name is not None:
         outputs.append(("--save-baseline", baseline_path(baseline_name)))
-    _guard_outputs(outputs, run_sources)
-    if not args.no_history:
-        _refuse_output_path("history file", default_history_path(), run_sources)
+    _guard_scoring_paths(outputs, run_sources, args.cache, writes_history=not args.no_history)
     suite = load_suite(str(args.suite))
     provider = _build_provider(args)
     cache = _cache_from_args(args)
@@ -1581,7 +1585,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         compare_sources.append(("--pricing", args.pricing))
     if stored_name is not None:
         compare_sources.append(("--baseline-name", baseline_path(stored_name)))
-    _guard_outputs(
+    _guard_scoring_paths(
         [
             ("--report-json", args.report_json),
             ("--report-md", args.report_md),
@@ -1589,9 +1593,9 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             ("--junit-xml", args.junit_xml),
         ],
         compare_sources,
+        args.cache,
+        writes_history=not args.no_history,
     )
-    if not args.no_history:
-        _refuse_output_path("history file", default_history_path(), compare_sources)
     provider = _build_provider(args)
     cache = _cache_from_args(args)
     workers = int(args.workers)
@@ -1672,32 +1676,24 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             embedder=embedder,
             seed=int(args.seed),
         )
-    if args.report_json:
-        write_json(
-            comparison,
-            str(args.report_json),
-            verdict,
-            failure_clusters=failure_clusters,
-            embedder=reported_embedder,
-        )
-    if args.report_md:
-        write_markdown(
-            comparison,
-            str(args.report_md),
-            verdict,
-            failure_clusters=failure_clusters,
-            embedder=reported_embedder,
-        )
-    if args.report_html:
-        write_html(
-            comparison,
-            str(args.report_html),
-            verdict,
-            failure_clusters=failure_clusters,
-            embedder=reported_embedder,
-        )
+    reports: dict[Path, str] = {}
+    for path, render in (
+        (args.report_json, render_json),
+        (args.report_md, render_markdown),
+        (args.report_html, render_html),
+    ):
+        if path:
+            reports[Path(path)] = strip_unpaired_surrogates(
+                render(
+                    comparison,
+                    verdict,
+                    failure_clusters=failure_clusters,
+                    embedder=reported_embedder,
+                )
+            )
     if args.junit_xml:
-        write_compare_junit(str(args.junit_xml), comparison)
+        reports[Path(args.junit_xml)] = render_compare_junit(comparison)
+    atomic_write_texts(reports)
     summary = format_text(
         comparison,
         verdict,
@@ -1730,8 +1726,10 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
         ("--suite", args.suite),
         ("the matrix file", args.matrix),
     ]
-    _guard_outputs(
-        [("--report-json", args.report_json), ("--report-md", args.report_md)], matrix_sources
+    _guard_scoring_paths(
+        [("--report-json", args.report_json), ("--report-md", args.report_md)],
+        matrix_sources,
+        args.cache,
     )
     entries = [(config, _provider_for_matrix(config, args)) for config in configs]
     result = run_matrix(
@@ -1754,7 +1752,7 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
 
 def _cmd_ablate(args: argparse.Namespace) -> int:
     suite = load_suite(str(args.suite))
-    _guard_outputs([("--out", args.out)], [("--suite", args.suite)])
+    _guard_scoring_paths([("--out", args.out)], [("--suite", args.suite)], args.cache)
     provider = _build_provider(args)
     report = ablate(
         suite,
@@ -2373,6 +2371,35 @@ def _guard_outputs(
     for flag, path in outputs:
         _refuse_output_path(flag, path, reserved)
         reserved.append((flag, path))
+
+
+def _guard_scoring_paths(
+    outputs: Sequence[tuple[str, object]],
+    sources: Sequence[tuple[str, object]],
+    cache: str | None,
+    *,
+    writes_history: bool = False,
+) -> None:
+    """Check file and directory requirements before cache creation and scoring."""
+    _guard_outputs(outputs, sources)
+    files = [(flag, Path(str(path))) for flag, path in outputs if path]
+    history_path = default_history_path()
+    reserved = [*sources, *files, ("the history file", history_path)]
+    if writes_history:
+        _refuse_output_path("history file", history_path, sources)
+        _refuse_output_path("parent directory for the history file", history_path.parent, files)
+    directories: list[tuple[str, Path]] = []
+    for flag, path in files:
+        if path.is_dir():
+            raise ValueError(f"{flag} must be a file, but {path} is a directory")
+        directories.extend((f"parent directory for {flag}", parent) for parent in path.parents)
+    if cache:
+        cache_path = Path(cache)
+        directories.extend(("--cache", path) for path in (cache_path, *cache_path.parents))
+    for label, directory in directories:
+        _refuse_output_path(label, directory, reserved)
+        if (directory.exists() or directory.is_symlink()) and not directory.is_dir():
+            raise ValueError(f"{label} requires a directory, but {directory} is not a directory")
 
 
 def _write_json(path: str, payload: object) -> None:

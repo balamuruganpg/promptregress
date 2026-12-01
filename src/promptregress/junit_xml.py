@@ -137,9 +137,10 @@ def atomic_write_texts(
     newline: str | None = None,
     create_parents: bool = True,
 ) -> None:
-    """Stage every file before replacing any destination, one rename per file."""
-    with ExitStack() as cleanup:
+    """Stage every file, restoring earlier destinations if a replacement fails."""
+    with ExitStack() as cleanup, ExitStack() as discard_backups:
         staged: dict[Path, Path] = {}
+        backups: dict[Path, Path] = {}
         for target, text in files.items():
             if create_parents:
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -161,8 +162,37 @@ def atomic_write_texts(
                     tmp_path.chmod(stat.S_IMODE(mode))
                 os.fsync(handle.fileno())
             staged[target] = tmp_path
-        for target, tmp_path in staged.items():
-            os.replace(tmp_path, target)
+            if len(files) > 1 and mode:
+                backup_dir = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=target.parent))
+                discard_backups.callback(backup_dir.rmdir)
+                backup = backup_dir / "original"
+                discard_backups.callback(backup.unlink, missing_ok=True)
+                # Save the original directory entry, including a final symlink.
+                if stat.S_ISLNK(mode):
+                    backup.symlink_to(os.readlink(target), target_is_directory=target.is_dir())
+                else:
+                    os.link(target, backup)
+                backups[target] = backup
+        installed: list[Path] = []
+        try:
+            for target, tmp_path in staged.items():
+                os.replace(tmp_path, target)
+                installed.append(target)
+        except BaseException as exc:
+            rollback_errors = []
+            for target in reversed(installed):
+                original = backups.get(target)
+                try:
+                    if original is None:
+                        target.unlink(missing_ok=True)
+                    else:
+                        os.replace(original, target)
+                except OSError as restore_error:
+                    rollback_errors.append(f"{target} (backup {original}): {restore_error}")
+            if rollback_errors:
+                discard_backups.pop_all()
+                raise OSError(f"{exc}; could not restore {', '.join(rollback_errors)}") from exc
+            raise
 
 
 def paths_same_file(left: str | Path, right: str | Path) -> bool:
@@ -195,13 +225,17 @@ def write_compare_junit(path: str | Path, comparison: Comparison) -> None:
     A note is added only when the paired outcome is a loss and the candidate
     case still passed. See the module docstring for the exact text.
     """
+    atomic_write_text(path, render_compare_junit(comparison))
+
+
+def render_compare_junit(comparison: Comparison) -> str:
+    """Render the baseline and candidate suites as one JUnit document."""
     notes = {}
     for row in comparison.per_case:
         if row.outcome == "loss" and row.candidate_passed:
             baseline, candidate = _fmt_pair(row.baseline_score, row.candidate_score)
             notes[row.case_id] = f"regressed: baseline {baseline} -> candidate {candidate}"
-    write_junit_xml(
-        path,
+    return render_junit_xml(
         [comparison.baseline, comparison.candidate],
         regression_notes=notes,
         candidate=comparison.candidate,

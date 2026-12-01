@@ -56,6 +56,20 @@ def write_json(
     back as the same floats, and :func:`promptregress.risk.load_comparison`
     returns the comparison unchanged.
     """
+    _write_text(
+        path,
+        render_json(comparison, verdict, failure_clusters=failure_clusters, embedder=embedder),
+    )
+
+
+def render_json(
+    comparison: Comparison,
+    verdict: GateVerdict | None = None,
+    *,
+    failure_clusters: Sequence[FailureCluster] | None = None,
+    embedder: str | None = None,
+) -> str:
+    """Render the comparison and gate verdict as indented JSON."""
     resolved = verdict if verdict is not None else evaluate_gate(comparison)
     payload = comparison_to_dict(
         comparison,
@@ -63,7 +77,7 @@ def write_json(
         failure_clusters=failure_clusters,
         embedder=embedder,
     )
-    _write_text(path, _dumps_comparison(payload))
+    return _dumps_comparison(payload)
 
 
 def write_markdown(

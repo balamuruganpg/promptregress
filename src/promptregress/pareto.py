@@ -55,9 +55,10 @@ from pathlib import Path
 from typing import Any
 
 from promptregress.gate import _column_places
+from promptregress.history import is_history_record
 from promptregress.irt import run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
-from promptregress.loading import strip_utf8_bom_text
+from promptregress.loading import loads_strict_json, strip_utf8_bom_text
 from promptregress.models import RunResult
 from promptregress.report import _pooled_config_names
 
@@ -544,7 +545,7 @@ def _points_from_payload(payload: dict[str, Any], path: Path) -> list[VariantPoi
             "latency. Pass comparison JSON from compare --report-json or run JSON from "
             "run --out."
         )
-    if payload.get("command") in {"run", "compare"} and "metrics" in payload:
+    if is_history_record(payload):
         raise ValueError(
             f"{path}: this is a history record of headline metrics, not a comparison "
             "or a run report. Pass compare --report-json or run --out files."
@@ -572,7 +573,7 @@ def _read_json_object(path: Path) -> dict[str, Any]:
     if text.strip() == "":
         raise ValueError(f"{path}: file is empty")
     try:
-        payload = json.loads(text)
+        payload = loads_strict_json(text)
     except json.JSONDecodeError as exc:
         if _looks_like_history(text):
             raise ValueError(
@@ -580,6 +581,8 @@ def _read_json_object(path: Path) -> dict[str, Any]:
                 "report. Pass compare --report-json or run --out files."
             ) from exc
         raise ValueError(f"{path}: invalid JSON: {exc.msg}") from exc
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(f"{path}: invalid JSON: {exc}") from exc
     if not isinstance(payload, dict):
         raise ValueError(f"{path}: report must be a JSON object")
     return payload
@@ -592,12 +595,10 @@ def _looks_like_history(text: str) -> bool:
         if raw == "":
             continue
         try:
-            row = json.loads(raw)
-        except json.JSONDecodeError:
+            row = loads_strict_json(raw)
+        except (ValueError, RecursionError):
             return False
-        if not isinstance(row, dict):
-            return False
-        if row.get("command") not in {"run", "compare"} or "metrics" not in row:
+        if not is_history_record(row):
             return False
         saw_row = True
     return saw_row

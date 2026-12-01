@@ -56,6 +56,14 @@ def default_history_path(cwd: str | Path | None = None) -> Path:
     return root / ".promptregress" / "history.jsonl"
 
 
+def is_history_record(value: object) -> bool:
+    """Recognize the command and metrics markers on a decoded history row."""
+    if not isinstance(value, dict):
+        return False
+    command = value.get("command")
+    return isinstance(command, str) and command in {"run", "compare"} and "metrics" in value
+
+
 def make_run_record(
     result: RunResult,
     *,

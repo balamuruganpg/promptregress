@@ -10,8 +10,8 @@ The simplifications are intentional and should be read with the numbers:
   case ``y in {0, 1}``.
 - Parameters are fit by full-batch gradient descent for a fixed number of
   iterations and a fixed step size. There is no EM cycle, no Newton step,
-  no quadrature, and no convergence test. The seed only jitters the start
-  by ``±0.01``. The same seed repeats the same fit.
+  no quadrature, and no convergence test. The seed jitters the initial item
+  parameters by ``±0.01``. Model abilities start at zero.
 - Discrimination ``a`` is penalised by ``(prior_l2 / 2) * (a - 1)^2``, a
   Gaussian pull toward 1 rather than toward 0, and clipped to
   ``[0.05, 5]``. The pull stops ``a`` from exploding and keeps the scale
@@ -33,6 +33,7 @@ The simplifications are intentional and should be read with the numbers:
 import json
 import math
 import random
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -85,12 +86,10 @@ class CaseIRT:
 class ModelAbility:
     """Fitted ability. ``rank`` 1 is the highest theta.
 
-    Equal thetas break ties by model name, ascending, and still receive
-    distinct ranks so the table has a total order, except in two cases.
-    When every model gave the same responses, every rank is 1 and the fit
-    says the table is uninformative. When the fitted abilities stay inside
-    the start jitter, abilities use centered row means and equal means
-    share one rank and one theta.
+    Equal fitted abilities are ordered by exact observed row means, then
+    by model name. When every model gave the same responses, the fit marks
+    the table as uninformative. When the fitted spread is small, ranks use
+    exact row means, equal means share a rank, and theta shows the centered mean.
     """
 
     model: str
@@ -238,7 +237,7 @@ def _abilities_from_rows(
     rows: Sequence[Sequence[float]], model_names: Sequence[str]
 ) -> list[ModelAbility]:
     """Rank exact row means and round only after centering the displayed theta."""
-    means = [sum(map(Fraction, row), Fraction()) / len(row) for row in rows]
+    means = [_response_total(row) / len(row) for row in rows]
     center = sum(means, Fraction()) / len(means)
     ordered = sorted(zip(means, model_names, strict=True), key=lambda item: (-item[0], item[1]))
     ranked: list[ModelAbility] = []
@@ -250,6 +249,10 @@ def _abilities_from_rows(
             previous = mean
         ranked.append(ModelAbility(model=name, theta=float(mean - center), rank=group_rank))
     return ranked
+
+
+def _response_total(row: Sequence[float]) -> Fraction:
+    return sum(map(Fraction, row), Fraction())
 
 
 def fit_2pl(
@@ -271,6 +274,11 @@ def fit_2pl(
     module docstring for what this fit does not claim.
     """
     rows = _checked_matrix(matrix, case_ids, model_names)
+    # Accumulate item gradients in response order so permuting the input
+    # models cannot shift the result through floating-point summation.
+    ordered_rows = sorted(zip(rows, model_names, strict=True), key=lambda item: item[0])
+    rows = [row for row, _ in ordered_rows]
+    model_names = [name for _, name in ordered_rows]
     _check_int(seed, "seed")
     _check_int(iterations, "iterations")
     if iterations < 1:
@@ -287,8 +295,7 @@ def fit_2pl(
     rng = random.Random(seed)
     discrimination = [1.0 + rng.uniform(-_JITTER, _JITTER) for _ in range(n_cases)]
     difficulty = [rng.uniform(-_JITTER, _JITTER) for _ in range(n_cases)]
-    ability = [rng.uniform(-_JITTER, _JITTER) for _ in range(n_models)]
-    start_span = max(ability) - min(ability)
+    ability = [0.0] * n_models
     for _ in range(iterations):
         grad_a = [0.0] * n_cases
         grad_b = [0.0] * n_cases
@@ -343,16 +350,22 @@ def fit_2pl(
     if _responses_identical(rows):
         abilities = [ModelAbility(model=name, theta=0.0, rank=1) for name in sorted(model_names)]
         details.append(_UNINFORMATIVE_ABILITY)
-    elif max(ability) - min(ability) <= max(_JITTER, start_span):
+    elif max(ability) - min(ability) <= _JITTER:
         abilities = _abilities_from_rows(rows, model_names)
         details.append(_OBSERVED_ABILITIES)
     else:
+        frequencies = Counter(ability)
         ordered = sorted(
-            zip(ability, model_names, strict=True), key=lambda item: (-item[0], item[1])
+            zip(ability, rows, model_names, strict=True),
+            key=lambda item: (
+                -item[0],
+                -_response_total(item[1]) if frequencies[item[0]] > 1 else 0,
+                item[2],
+            ),
         )
         abilities = [
             ModelAbility(model=name, theta=theta, rank=rank)
-            for rank, (theta, name) in enumerate(ordered, start=1)
+            for rank, (theta, _, name) in enumerate(ordered, start=1)
         ]
     return IRTResult(
         cases=cases,

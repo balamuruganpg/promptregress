@@ -772,14 +772,14 @@ note=The cells are counted from the stored passed bit on each paired case, the s
 
 ## Suite audit
 
-`promptregress audit` still lints suite files. When every path is a comparison report (`compare --report-json`, loaded with the same loader as `risk`), it audits the pooled configs. Each distinct file contributes its baseline run, then its candidate run. Paths that resolve to the same file, including symlinks and hard links, count once. Repeated default `baseline` and `candidate` labels are qualified by input report number.
+`promptregress audit` still lints suite files. When every path is a comparison report (`compare --report-json`, loaded with the same parser as `risk`), it audits the pooled configs. Each distinct report contributes its baseline run, then its candidate run. File aliases and byte-for-byte copies count once. Repeated default `baseline` and `candidate` labels are qualified by input report number.
 
 - **Non-discriminating.** Fitted 2PL discrimination on pass/fail is at or below `NEAR_ZERO_DISCRIMINATION` (0.15). The case does not separate good configs from bad ones. The report includes the fitted value. The fit is `fit_runs` with `response="passed"` and seed 13. It clips discrimination to [0.05, 5].
 - **Misfit.** The point-biserial of the case's pass/fail vector with the configs' total scores is at or below `STRONG_NEGATIVE_POINT_BISERIAL` (-0.2). Configs that do well overall fail this case. The report includes the correlation. A config's total is `math.fsum` of its case scores. The case score sits inside that total, so the part-whole effect pulls the correlation up. An undefined correlation (no variance) stays unflagged.
 - **Redundant pair.** Two cases whose pass/fail vectors are identical, or differ in at most `MAX_REDUNDANT_DISAGREEMENTS` (1) config. They cost runtime and add no signal. The report's `redundant_pairs` count is the true number. At most 1024 pairs are listed; a longer list adds `redundant_pairs_listed`.
 - **Dead.** Every config passed, or every config failed, in every input file. The case has no variance. A dead case has no variance at all. A non-discriminating case is a fitted value and can still vary.
 
-Fewer than `MIN_CONFIGS` (4) configs or fewer than `MIN_CASES` (5) cases, a non-finite score, or unpairable case ids raises `ValueError` (exit 2). The command exits 0 with an advisory report. When every config has the same responses, the ability table prints `abilities=uninformative`, every theta is 0, and every rank is 1. The case flags are still reported. When the fitted ability spread stays within the initialization jitter, the ranking uses exact observed row means and ties equal means.
+Fewer than `MIN_CONFIGS` (4) configs or fewer than `MIN_CASES` (5) cases, a non-finite score, or unpairable case ids raises `ValueError` (exit 2). The command exits 0 with an advisory report. When every config has the same responses, the ability table prints `abilities=uninformative`, every theta is 0, and every rank is 1. The case flags are still reported. When the fitted ability spread is at most 0.01, the ranking uses exact observed row means and ties equal means.
 
 `examples/audit/` holds three comparison files written with `compare_runs` and `write_json`. The suite is `suite-audit-demo`. Six configs, `config_a` through `config_f`, share eight cases. `core_a`, `core_b`, and `core_c` carry no flag. `redundant_a` is `011101` and `redundant_b` is `111101`: they differ only on `config_a`. `noise` is `011010` and sits on the discrimination floor with a positive point-biserial, so it is non-discriminating only. `reverse` is `000011`: the two weakest configs pass it, so the same case is non-discriminating and a misfit. `dead` is `000000` and failed on every config. This command was run in this repo:
 
@@ -828,29 +828,29 @@ dead:
 
 | case | passes | a | b | point_biserial | n_pass | flags |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| core_a | 111000 | 3.138028 | 0.882441 | 0.780869 | 3 | - |
-| core_b | 110100 | 0.340168 | 0.237614 | 0.156174 | 3 | - |
-| core_c | 101001 | 1.470660 | 0.784730 | 0.468521 | 3 | - |
-| redundant_a | 011101 | 0.426617 | -1.696636 | 0.552158 | 4 | redundant |
-| redundant_b | 111101 | 1.682092 | -2.817646 | 0.768273 | 5 | redundant |
-| noise | 011010 | 0.050000 | 0.279230 | 0.156174 | 3 | non_discriminating |
-| reverse | 000011 | 0.050000 | 2.977552 | -0.552158 | 2 | non_discriminating,misfit |
-| dead | 000000 | 1.548913 | 5.282785 | - | 0 | dead |
+| core_a | 111000 | 3.138004 | 0.882487 | 0.780869 | 3 | - |
+| core_b | 110100 | 0.340155 | 0.237639 | 0.156174 | 3 | - |
+| core_c | 101001 | 1.470613 | 0.784771 | 0.468521 | 3 | - |
+| redundant_a | 011101 | 0.426599 | -1.696714 | 0.552158 | 4 | redundant |
+| redundant_b | 111101 | 1.682049 | -2.817759 | 0.768273 | 5 | redundant |
+| noise | 011010 | 0.050000 | 0.279358 | 0.156174 | 3 | non_discriminating |
+| reverse | 000011 | 0.050000 | 2.975833 | -0.552158 | 2 | non_discriminating,misfit |
+| dead | 000000 | 1.548877 | 5.283007 | - | 0 | dead |
 
 | rank | config | theta | total_score |
 | ---: | --- | ---: | ---: |
-| 1 | config_c | 2.273923 | 5.000000 |
-| 2 | config_a | 2.002653 | 4.000000 |
-| 3 | config_b | 1.252782 | 5.000000 |
-| 4 | config_f | 0.544418 | 4.000000 |
-| 5 | config_d | -0.308190 | 3.000000 |
-| 6 | config_e | -5.765585 | 2.000000 |
+| 1 | config_c | 2.274013 | 5.000000 |
+| 2 | config_a | 2.002732 | 4.000000 |
+| 3 | config_b | 1.252840 | 5.000000 |
+| 4 | config_f | 0.544450 | 4.000000 |
+| 5 | config_d | -0.308188 | 3.000000 |
+| 6 | config_e | -5.765846 | 2.000000 |
 
 duplicates_ignored:
 - none
 ```
 
-`core_a` has discrimination 3.138028 and point-biserial 0.780869, with no flag. `noise` is non-discriminating only: discrimination 0.050000, point-biserial 0.156174. `reverse` carries both flags: discrimination 0.050000, point-biserial -0.552158. `dead` prints `passed=false`, its point-biserial as `-`, and discrimination 1.548913, because the fit pulls a constant item toward 1. The redundant pair has `disagreements=1`. In the ability table, `config_c` ranks first (theta 2.273923, total 5.000000). The config name is a label: `config_b` also totals 5.000000 and ranks third, and `config_e` totals 2.000000 and ranks last. The process exited 0.
+`core_a` has discrimination 3.138004 and point-biserial 0.780869, with no flag. `noise` is non-discriminating only: discrimination 0.050000, point-biserial 0.156174. `reverse` carries both flags: discrimination 0.050000, point-biserial -0.552158. `dead` prints `passed=false`, its point-biserial as `-`, and discrimination 1.548877, because the fit pulls a constant item toward 1. The redundant pair has `disagreements=1`. In the ability table, `config_c` ranks first (theta 2.274013, total 5.000000). The config name is a label: `config_b` also totals 5.000000 and ranks third, and `config_e` totals 2.000000 and ranks last. The process exited 0.
 
 The report describes these six configs. A case that is dead here can still separate a config that was not in the files. One disagreement out of six cells still counts as redundant, and that one cell is a large share of the vector. A flag is a reason to look at the case. It is not, by itself, a reason to delete the case. The fit is fixed-step 2PL with seed 13 and has no standard error. The stored gate on each comparison file is left untouched.
 
