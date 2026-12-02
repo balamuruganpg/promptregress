@@ -71,7 +71,7 @@ from typing import Any
 
 import yaml
 
-from promptregress.gate import _column_places, _fmt_at
+from promptregress.gate import _distinct_column_places, _fmt_at
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import load_suite, strip_utf8_bom_text
 from promptregress.models import Comparison, PairedRow, Suite
@@ -184,13 +184,11 @@ def prioritize(
     comparisons = _check_comparisons(comparisons)
     case_ids = _suite_ids(suite)
     observed, ignored = _observations(comparisons, set(case_ids))
-    ranked = tuple(
-        sorted(
-            (_priority_for(case_id, observed.get(case_id, ())) for case_id in case_ids),
-            key=_rank_key,
-        )
+    ranked = sorted(
+        (_priority_for(case_id, observed.get(case_id, ())) for case_id in case_ids),
+        key=_rank_key,
     )
-    n_with_history = sum(1 for item in ranked if item.history)
+    n_with_history = sum(1 for item, _ in ranked if item.history)
     return Selection(
         source_suite=source_suite,
         output_suite=output_suite,
@@ -202,7 +200,7 @@ def prioritize(
         n_with_history=n_with_history,
         n_without_history=len(ranked) - n_with_history,
         ignored_history_ids=ignored,
-        selected=ranked[:budget],
+        selected=tuple(item for item, _ in ranked[:budget]),
         note=SELECT_NOTE,
     )
 
@@ -285,7 +283,7 @@ def format_selection(report: Selection) -> str:
     ]
     columns = ("priority", "flip_rate", "candidate_variance", "variance_component", "mean_drop")
     places = {
-        column: _selection_column_places([getattr(item, column) for item in report.selected])
+        column: _distinct_column_places([getattr(item, column) for item in report.selected])
         for column in columns
     }
     lines.extend(_format_case(item, places) for item in report.selected)
@@ -310,16 +308,6 @@ def selection_to_dict(report: Selection) -> dict[str, object]:
         "note": report.note,
         "selected": [_case_to_dict(item) for item in report.selected],
     }
-
-
-def _selection_column_places(values: Sequence[float | None]) -> int:
-    distinct = {value for value in values if value is not None and math.isfinite(value)}
-    distinct.add(0.0)
-    places = _column_places(list(distinct))
-    # Increasing precision for one pair can make another pair round alike.
-    while len({float(_fmt_at(value, places)) for value in distinct}) < len(distinct):
-        places += 1
-    return places
 
 
 def _format_case(item: CasePriority, places: dict[str, int]) -> str:
@@ -457,9 +445,11 @@ def _finite(value: object, label: str) -> float:
     return number
 
 
-def _priority_for(case_id: str, rows: tuple[_Observation, ...]) -> CasePriority:
+def _priority_for(
+    case_id: str, rows: tuple[_Observation, ...]
+) -> tuple[CasePriority, Fraction | None]:
     if not rows:
-        return CasePriority(
+        item = CasePriority(
             case_id=case_id,
             history=False,
             priority=None,
@@ -471,6 +461,7 @@ def _priority_for(case_id: str, rows: tuple[_Observation, ...]) -> CasePriority:
             n_flips=0,
             n_regressed=0,
         )
+        return item, None
     n_flips = sum(1 for row in rows if row.flipped)
     flip_rate = Fraction(n_flips, len(rows))
     variance = pvariance(Fraction(row.candidate_score) for row in rows)
@@ -485,7 +476,7 @@ def _priority_for(case_id: str, rows: tuple[_Observation, ...]) -> CasePriority:
     mean_drop = sum(drops, Fraction()) / len(drops) if drops else Fraction()
     reported_drop = _priority_float(mean_drop, case_id, "mean_drop")
     priority = (flip_rate + variance_component + mean_drop) / 3
-    return CasePriority(
+    item = CasePriority(
         case_id=case_id,
         history=True,
         priority=float(priority),
@@ -497,6 +488,7 @@ def _priority_for(case_id: str, rows: tuple[_Observation, ...]) -> CasePriority:
         n_flips=n_flips,
         n_regressed=len(drops),
     )
+    return item, priority
 
 
 def _priority_float(value: Fraction | float, case_id: str, label: str) -> float:
@@ -509,13 +501,9 @@ def _priority_float(value: Fraction | float, case_id: str, label: str) -> float:
     return number
 
 
-def _rank_key(item: CasePriority) -> tuple[int, float, str]:
-    priority = item.priority
-    if item.history:
-        if priority is None or not math.isfinite(priority):
-            raise ValueError(f"case {item.case_id!r} has history but no priority")
-        return (0, -priority, item.case_id)
-    return (1, 0.0, item.case_id)
+def _rank_key(entry: tuple[CasePriority, Fraction | None]) -> tuple[bool, Fraction | int, str]:
+    item, priority = entry
+    return (priority is None, -priority if priority is not None else 0, item.case_id)
 
 
 def _write_selected(

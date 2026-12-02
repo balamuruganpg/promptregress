@@ -460,7 +460,9 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
             seen.add(identity)
             data = handle.read()
         payload = _parse_comparison_json(target, data)
-        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        canonical = json.dumps(
+            _normalize_json_numbers(payload), sort_keys=True, separators=(",", ":")
+        )
         digest = sha256(canonical.encode("ascii")).digest()
         if digest in seen_contents:
             continue
@@ -475,6 +477,17 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
         for run, name in zip(runs, report_names, strict=True)
     ]
     return _audit(entries, comparison_paths=tuple(listed))
+
+
+def _normalize_json_numbers(value: object) -> object:
+    """Give equal integer and floating-point JSON numbers the same spelling."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, list):
+        return [_normalize_json_numbers(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _normalize_json_numbers(item) for key, item in value.items()}
+    return value
 
 
 def audit_runs(runs: Sequence[RunResult]) -> SuiteAuditReport:

@@ -6,6 +6,7 @@ import os
 import stat
 import tempfile
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -44,10 +45,18 @@ class ResponseCache:
     into a miss.
     """
 
-    def __init__(self, directory: str | Path, *, history_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        directory: str | Path,
+        *,
+        history_path: Path | None = None,
+        protected_paths: Sequence[tuple[str, Path]] = (),
+    ) -> None:
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
-        self._history_path = history_path
+        self._protected_paths = tuple(protected_paths)
+        if history_path is not None:
+            self._protected_paths = (("the history file", history_path), *self._protected_paths)
         self.hits = 0
         self.misses = 0
         self._lock = threading.Lock()
@@ -155,8 +164,9 @@ class ResponseCache:
 
     def _path(self, provider_name: str, model: str, prompt: str) -> Path:
         path = self.directory / f"{self.key(provider_name, model, prompt)}.json"
-        if self._history_path is not None and paths_same_file(path, self._history_path):
-            raise ValueError(f"--cache entry {path} must be a different path from the history file")
+        for label, protected in self._protected_paths:
+            if paths_same_file(path, protected):
+                raise ValueError(f"--cache entry {path} must be a different path from {label}")
         return path
 
 

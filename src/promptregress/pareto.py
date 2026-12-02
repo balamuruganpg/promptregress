@@ -54,7 +54,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from promptregress.gate import _column_places
+from promptregress.gate import _distinct_column_places
 from promptregress.history import is_history_record
 from promptregress.irt import run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
@@ -241,7 +241,7 @@ def format_pareto(report: ParetoReport) -> str:
     """
     omitted = "none" if not report.omitted else ",".join(report.omitted)
     header = ("variant", "score", "cost", "latency", "frontier", "dominated_by")
-    score_places = _column_places([row.score for row in report.rows])
+    score_places = _distinct_column_places([row.score for row in report.rows])
     body = [_cells(row, score_places) for row in report.rows]
     widths = [len(column) for column in header]
     for row in body:

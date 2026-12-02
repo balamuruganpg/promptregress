@@ -190,10 +190,25 @@ def atomic_write_texts(
                     # A successful concurrent writer may already own this destination.
                     if not os.path.samestat(current, staged[target][1]):
                         continue
-                    if original is None:
-                        target.unlink(missing_ok=True)
-                    else:
-                        os.replace(original, target)
+                    # Move the entry aside so we can verify the inode we actually removed.
+                    descriptor, moved_name = tempfile.mkstemp(
+                        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+                    )
+                    moved = Path(moved_name)
+                    discard_backups.callback(moved.unlink, missing_ok=True)
+                    os.close(descriptor)
+                    try:
+                        os.replace(target, moved)
+                    except FileNotFoundError:
+                        continue
+                    if not os.path.samestat(moved.lstat(), staged[target][1]):
+                        original = moved
+                    if original is not None:
+                        try:
+                            # Install only if no writer has filled the destination since the move.
+                            os.link(original, target, follow_symlinks=False)
+                        except FileExistsError:
+                            pass
                 except OSError as restore_error:
                     rollback_errors.append(f"{target} (backup {original}): {restore_error}")
             if rollback_errors:

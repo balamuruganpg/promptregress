@@ -828,29 +828,29 @@ dead:
 
 | case | passes | a | b | point_biserial | n_pass | flags |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| core_a | 111000 | 3.138004 | 0.882487 | 0.780869 | 3 | - |
-| core_b | 110100 | 0.340155 | 0.237639 | 0.156174 | 3 | - |
-| core_c | 101001 | 1.470613 | 0.784771 | 0.468521 | 3 | - |
-| redundant_a | 011101 | 0.426599 | -1.696714 | 0.552158 | 4 | redundant |
-| redundant_b | 111101 | 1.682049 | -2.817759 | 0.768273 | 5 | redundant |
-| noise | 011010 | 0.050000 | 0.279358 | 0.156174 | 3 | non_discriminating |
-| reverse | 000011 | 0.050000 | 2.975833 | -0.552158 | 2 | non_discriminating,misfit |
-| dead | 000000 | 1.548877 | 5.283007 | - | 0 | dead |
+| core_a | 111000 | 3.137968 | 0.882559 | 0.780869 | 3 | - |
+| core_b | 110100 | 0.340134 | 0.237658 | 0.156174 | 3 | - |
+| core_c | 101001 | 1.470627 | 0.784847 | 0.468521 | 3 | - |
+| redundant_a | 011101 | 0.426580 | -1.696781 | 0.552158 | 4 | redundant |
+| redundant_b | 111101 | 1.681980 | -2.817914 | 0.768273 | 5 | redundant |
+| noise | 011010 | 0.050000 | 0.279350 | 0.156174 | 3 | non_discriminating |
+| reverse | 000011 | 0.050000 | 2.975185 | -0.552158 | 2 | non_discriminating,misfit |
+| dead | 000000 | 1.548888 | 5.283072 | - | 0 | dead |
 
 | rank | config | theta | total_score |
 | ---: | --- | ---: | ---: |
-| 1 | config_c | 2.274013 | 5.000000 |
-| 2 | config_a | 2.002732 | 4.000000 |
-| 3 | config_b | 1.252840 | 5.000000 |
-| 4 | config_f | 0.544450 | 4.000000 |
-| 5 | config_d | -0.308188 | 3.000000 |
-| 6 | config_e | -5.765846 | 2.000000 |
+| 1 | config_c | 2.274134 | 5.000000 |
+| 2 | config_a | 2.002829 | 4.000000 |
+| 3 | config_b | 1.252902 | 5.000000 |
+| 4 | config_f | 0.544530 | 4.000000 |
+| 5 | config_d | -0.308162 | 3.000000 |
+| 6 | config_e | -5.766232 | 2.000000 |
 
 duplicates_ignored:
 - none
 ```
 
-`core_a` has discrimination 3.138004 and point-biserial 0.780869, with no flag. `noise` is non-discriminating only: discrimination 0.050000, point-biserial 0.156174. `reverse` carries both flags: discrimination 0.050000, point-biserial -0.552158. `dead` prints `passed=false`, its point-biserial as `-`, and discrimination 1.548877, because the fit pulls a constant item toward 1. The redundant pair has `disagreements=1`. In the ability table, `config_c` ranks first (theta 2.274013, total 5.000000). The config name is a label: `config_b` also totals 5.000000 and ranks third, and `config_e` totals 2.000000 and ranks last. The process exited 0.
+`core_a` has discrimination 3.137968 and point-biserial 0.780869, with no flag. `noise` is non-discriminating only: discrimination 0.050000, point-biserial 0.156174. `reverse` carries both flags: discrimination 0.050000, point-biserial -0.552158. `dead` prints `passed=false`, its point-biserial as `-`, and discrimination 1.548888, because the fit pulls a constant item toward 1. The redundant pair has `disagreements=1`. In the ability table, `config_c` ranks first (theta 2.274134, total 5.000000). The config name is a label: `config_b` also totals 5.000000 and ranks third, and `config_e` totals 2.000000 and ranks last. The process exited 0.
 
 The report describes these six configs. A case that is dead here can still separate a config that was not in the files. One disagreement out of six cells still counts as redundant, and that one cell is a large share of the vector. A flag is a reason to look at the case. It is not, by itself, a reason to delete the case. The fit is fixed-step 2PL with seed 13 and has no standard error. The stored gate on each comparison file is left untouched.
 

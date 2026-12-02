@@ -1515,10 +1515,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
     outputs: list[tuple[str, object]] = [("--out", args.out), ("--junit-xml", args.junit_xml)]
     if saved_path is not None:
         outputs.append(("--save-baseline", saved_path))
-    _guard_scoring_paths(outputs, run_sources, args.cache, writes_history=not args.no_history)
+    protected_paths = _guard_scoring_paths(
+        outputs, run_sources, args.cache, writes_history=not args.no_history
+    )
     suite = load_suite(str(args.suite))
     provider = _build_provider(args)
-    cache = _cache_from_args(args)
+    cache = _cache_from_args(args, protected_paths)
     prices = _pricing_from_args(args)
     result = _attach_cost(
         run_suite(
@@ -1594,7 +1596,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         compare_sources.append(("--pricing", args.pricing))
     if stored_name is not None:
         compare_sources.append(("--baseline-name", baseline_path(stored_name)))
-    _guard_scoring_paths(
+    protected_paths = _guard_scoring_paths(
         [
             ("--report-json", args.report_json),
             ("--report-md", args.report_md),
@@ -1606,7 +1608,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         writes_history=not args.no_history,
     )
     provider = _build_provider(args)
-    cache = _cache_from_args(args)
+    cache = _cache_from_args(args, protected_paths)
     workers = int(args.workers)
     samples = _samples_from_args(args)
     prices = _pricing_from_args(args)
@@ -1735,7 +1737,7 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
         ("--suite", args.suite),
         ("the matrix file", args.matrix),
     ]
-    _guard_scoring_paths(
+    protected_paths = _guard_scoring_paths(
         [("--report-json", args.report_json), ("--report-md", args.report_md)],
         matrix_sources,
         args.cache,
@@ -1744,7 +1746,7 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
     result = run_matrix(
         suite,
         entries,
-        cache=_cache_from_args(args),
+        cache=_cache_from_args(args, protected_paths),
         max_workers=int(args.workers),
         n_boot=int(args.n_boot),
         seed=int(args.seed),
@@ -1764,13 +1766,15 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
 
 def _cmd_ablate(args: argparse.Namespace) -> int:
     suite = load_suite(str(args.suite))
-    _guard_scoring_paths([("--out", args.out)], [("--suite", args.suite)], args.cache)
+    protected_paths = _guard_scoring_paths(
+        [("--out", args.out)], [("--suite", args.suite)], args.cache
+    )
     provider = _build_provider(args)
     report = ablate(
         suite,
         provider,
         str(args.template),
-        cache=_cache_from_args(args),
+        cache=_cache_from_args(args, protected_paths),
         max_workers=int(args.workers),
         samples=_samples_from_args(args),
         n_boot=int(args.n_boot),
@@ -2073,17 +2077,12 @@ def _cmd_irt(args: argparse.Namespace) -> int:
         [("--out", args.out)],
         [("the input reports", path) for path in args.reports],
     )
-    case_ids = [item.case_id for item in runs[0].results]
-    # The fitter assigns seeded item jitter in the first run's column order.
-    runs[0] = replace(runs[0], results=sorted(runs[0].results, key=lambda item: item.case_id))
     result = fit_runs(
         runs,
         response=str(args.response),
         seed=int(args.seed),
         iterations=int(args.iterations),
     )
-    by_case = {item.case_id: item for item in result.cases}
-    result = replace(result, cases=[by_case[case_id] for case_id in case_ids])
     if args.out:
         _write_json(str(args.out), irt_to_dict(result))
     print(format_irt(result), end="")
@@ -2215,10 +2214,12 @@ def _fmt_usd(estimate: CostEstimate) -> str:
     return f"{estimate.usd:.8f}"
 
 
-def _cache_from_args(args: argparse.Namespace) -> ResponseCache | None:
+def _cache_from_args(
+    args: argparse.Namespace, protected_paths: Sequence[tuple[str, Path]]
+) -> ResponseCache | None:
     if not args.cache:
         return None
-    return ResponseCache(str(args.cache), history_path=default_history_path())
+    return ResponseCache(str(args.cache), protected_paths=protected_paths)
 
 
 def _build_judge(args: argparse.Namespace) -> Provider:
@@ -2396,12 +2397,16 @@ def _guard_scoring_paths(
     cache: str | None,
     *,
     writes_history: bool = False,
-) -> None:
-    """Check file and directory requirements before cache creation and scoring."""
+) -> list[tuple[str, Path]]:
+    """Check paths before scoring and return the files to protect from cache entries."""
     _guard_outputs(outputs, sources)
     files = [(flag, Path(str(path))) for flag, path in outputs if path]
     history_path = default_history_path()
-    reserved = [*sources, *files, ("the history file", history_path)]
+    reserved = [
+        *((label, Path(str(path))) for label, path in sources if path),
+        *files,
+        ("the history file", history_path),
+    ]
     if writes_history:
         _refuse_output_path("history file", history_path, sources)
         _refuse_output_path("parent directory for the history file", history_path.parent, files)
@@ -2417,6 +2422,7 @@ def _guard_scoring_paths(
         _refuse_output_path(label, directory, reserved)
         if (directory.exists() or directory.is_symlink()) and not directory.is_dir():
             raise ValueError(f"{label} requires a directory, but {directory} is not a directory")
+    return reserved
 
 
 def _write_json(path: str, payload: object) -> None:

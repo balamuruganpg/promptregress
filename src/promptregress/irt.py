@@ -35,7 +35,7 @@ import math
 import random
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -393,7 +393,14 @@ def fit_runs(
     hard_threshold: float = _DEFAULT_HARD,
     easy_threshold: float = _DEFAULT_EASY,
 ) -> IRTResult:
-    """Build the response matrix from run reports and fit 2PL."""
+    """Fit 2PL in case-ID order and display cases in the first run's order."""
+    display_case_ids = [item.case_id for item in runs[0].results] if runs else []
+    if display_case_ids != sorted(display_case_ids):
+        # Seeded item jitter and the gradients depend on the order of the columns.
+        runs = [
+            replace(runs[0], results=sorted(runs[0].results, key=lambda item: item.case_id)),
+            *runs[1:],
+        ]
     names, case_ids, matrix, notes = response_matrix(runs, response=response)
     result = fit_2pl(
         matrix,
@@ -407,18 +414,10 @@ def fit_runs(
         hard_threshold=hard_threshold,
         easy_threshold=easy_threshold,
     )
-    if not notes:
-        return result
-    return IRTResult(
-        cases=result.cases,
-        abilities=result.abilities,
-        iterations=result.iterations,
-        seed=result.seed,
-        learning_rate=result.learning_rate,
-        prior_l2=result.prior_l2,
-        min_discrimination=result.min_discrimination,
-        hard_threshold=result.hard_threshold,
-        easy_threshold=result.easy_threshold,
+    by_case = {item.case_id: item for item in result.cases}
+    return replace(
+        result,
+        cases=[by_case[case_id] for case_id in display_case_ids],
         details=[*notes, *result.details],
     )
 

@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TypeGuard
 
-from promptregress.gate import _column_places, _fmt_at, _fmt_vs_zero
+from promptregress.gate import _column_places, _distinct_column_places, _fmt_at, _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import strip_utf8_bom_text
 from promptregress.models import Comparison, RunResult
@@ -226,7 +226,7 @@ def format_history_table(records: Sequence[Mapping[str, Any]]) -> str:
     """Aligned text table. Ends with a newline. Empty history says so."""
     header = ("timestamp", "command", "suite", "summary")
     visible = [record for record in records if _show_history_row(record)]
-    mean_score_places = _column_places(_finite_metric(visible, "mean_score"))
+    mean_score_places = _distinct_column_places(_finite_metric(visible, "mean_score"))
     win_rate_places = _column_places(_finite_metric(visible, "pairwise_win_rate"))
     body = [
         (
