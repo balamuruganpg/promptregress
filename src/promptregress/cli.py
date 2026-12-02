@@ -30,7 +30,6 @@ from promptregress.baseline import (
     format_baseline_table,
     list_baselines,
     load_baseline,
-    save_baseline,
 )
 from promptregress.bayes import (
     DEFAULT_DELTA,
@@ -75,17 +74,16 @@ from promptregress.junit_xml import (
     atomic_write_texts,
     paths_same_file,
     render_compare_junit,
+    render_junit_xml,
     strip_unpaired_surrogates,
-    write_run_junit,
 )
 from promptregress.loading import SuiteError, load_suite, suite_schema_path
 from promptregress.matrix import (
     MatrixConfig,
     load_matrix,
+    render_matrix_json,
     render_matrix_markdown,
     run_matrix,
-    write_matrix_json,
-    write_matrix_markdown,
 )
 from promptregress.models import Comparison, CostEstimate, PairwiseSummary, RunResult, Suite
 from promptregress.pairwise import pairwise_judge, with_pairwise
@@ -118,7 +116,7 @@ from promptregress.report import (
     render_html,
     render_json,
     render_markdown,
-    write_run_json,
+    render_run_json,
 )
 from promptregress.risk import (
     RiskRefusal,
@@ -1510,12 +1508,13 @@ def _cmd_init(directory: str) -> int:
 
 def _cmd_run(args: argparse.Namespace) -> int:
     baseline_name = None if args.save_baseline is None else str(args.save_baseline)
+    saved_path = None if baseline_name is None else baseline_path(baseline_name)
     run_sources: list[tuple[str, object]] = [("--suite", args.suite)]
     if getattr(args, "pricing", None):
         run_sources.append(("--pricing", args.pricing))
     outputs: list[tuple[str, object]] = [("--out", args.out), ("--junit-xml", args.junit_xml)]
-    if baseline_name is not None:
-        outputs.append(("--save-baseline", baseline_path(baseline_name)))
+    if saved_path is not None:
+        outputs.append(("--save-baseline", saved_path))
     _guard_scoring_paths(outputs, run_sources, args.cache, writes_history=not args.no_history)
     suite = load_suite(str(args.suite))
     provider = _build_provider(args)
@@ -1534,14 +1533,25 @@ def _cmd_run(args: argparse.Namespace) -> int:
         provider,
         prices,
     )
-    write_run_json(result, str(args.out))
+    run_json = render_run_json(result)
+    reports = {Path(args.out): run_json}
     if args.junit_xml:
-        write_run_junit(str(args.junit_xml), result)
-    budgets = evaluate_run_budgets(
-        result,
-        max_cost_usd=_optional_budget(args, "max_cost_usd"),
-        max_p95_latency_ms=_optional_budget(args, "max_p95_latency_ms"),
-    )
+        reports[Path(args.junit_xml)] = render_junit_xml([result])
+    try:
+        budgets = evaluate_run_budgets(
+            result,
+            max_cost_usd=_optional_budget(args, "max_cost_usd"),
+            max_p95_latency_ms=_optional_budget(args, "max_p95_latency_ms"),
+        )
+    except ValueError:
+        # A malformed budget has always left the run reports without saving a baseline.
+        atomic_write_texts(reports)
+        raise
+    overwritten = False
+    if saved_path is not None:
+        overwritten = saved_path.is_file()
+        reports[saved_path] = run_json
+    atomic_write_texts(reports)
     print(_run_summary(result))
     if budgets.reasons:
         print("reasons:")
@@ -1556,11 +1566,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 template=str(args.template),
             )
         )
-    if baseline_name is not None:
-        path, overwritten = save_baseline(result, baseline_name)
+    if saved_path is not None:
         if overwritten:
             print(f"warning: overwriting baseline {baseline_name}", file=sys.stderr)
-        print(f"saved baseline {baseline_name} to {path}")
+        print(f"saved baseline {baseline_name} to {saved_path}")
     if _annotations_enabled(args):
         emit_annotations(result.results, str(args.suite), budgets)
     return 0 if budgets.passed else 1
@@ -1742,11 +1751,14 @@ def _cmd_matrix(args: argparse.Namespace) -> int:
         alpha=float(args.alpha),
         ci_method=str(args.ci_method),
     )
+    markdown = render_matrix_markdown(result)
+    reports: dict[Path, str] = {}
     if args.report_json:
-        write_matrix_json(result, str(args.report_json))
+        reports[Path(args.report_json)] = render_matrix_json(result)
     if args.report_md:
-        write_matrix_markdown(result, str(args.report_md))
-    print(render_matrix_markdown(result), end="")
+        reports[Path(args.report_md)] = markdown
+    atomic_write_texts(reports)
+    print(markdown, end="")
     return 0
 
 
@@ -2061,12 +2073,17 @@ def _cmd_irt(args: argparse.Namespace) -> int:
         [("--out", args.out)],
         [("the input reports", path) for path in args.reports],
     )
+    case_ids = [item.case_id for item in runs[0].results]
+    # The fitter assigns seeded item jitter in the first run's column order.
+    runs[0] = replace(runs[0], results=sorted(runs[0].results, key=lambda item: item.case_id))
     result = fit_runs(
         runs,
         response=str(args.response),
         seed=int(args.seed),
         iterations=int(args.iterations),
     )
+    by_case = {item.case_id: item for item in result.cases}
+    result = replace(result, cases=[by_case[case_id] for case_id in case_ids])
     if args.out:
         _write_json(str(args.out), irt_to_dict(result))
     print(format_irt(result), end="")
@@ -2201,7 +2218,7 @@ def _fmt_usd(estimate: CostEstimate) -> str:
 def _cache_from_args(args: argparse.Namespace) -> ResponseCache | None:
     if not args.cache:
         return None
-    return ResponseCache(str(args.cache))
+    return ResponseCache(str(args.cache), history_path=default_history_path())
 
 
 def _build_judge(args: argparse.Namespace) -> Provider:

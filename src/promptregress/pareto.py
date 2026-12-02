@@ -590,7 +590,7 @@ def _read_json_object(path: Path) -> dict[str, Any]:
 
 def _looks_like_history(text: str) -> bool:
     saw_row = False
-    for line in text.splitlines():
+    for line in text.split("\n"):
         raw = line.strip().lstrip("\ufeff")
         if raw == "":
             continue

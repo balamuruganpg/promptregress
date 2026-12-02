@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from promptregress.junit_xml import paths_same_file
+
 
 @dataclass(frozen=True)
 class CachedResponse:
@@ -42,9 +44,10 @@ class ResponseCache:
     into a miss.
     """
 
-    def __init__(self, directory: str | Path) -> None:
+    def __init__(self, directory: str | Path, *, history_path: Path | None = None) -> None:
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
+        self._history_path = history_path
         self.hits = 0
         self.misses = 0
         self._lock = threading.Lock()
@@ -151,7 +154,10 @@ class ResponseCache:
             tmp_path.unlink(missing_ok=True)
 
     def _path(self, provider_name: str, model: str, prompt: str) -> Path:
-        return self.directory / f"{self.key(provider_name, model, prompt)}.json"
+        path = self.directory / f"{self.key(provider_name, model, prompt)}.json"
+        if self._history_path is not None and paths_same_file(path, self._history_path):
+            raise ValueError(f"--cache entry {path} must be a different path from the history file")
+        return path
 
 
 def _escape_cache_field(value: str) -> str:

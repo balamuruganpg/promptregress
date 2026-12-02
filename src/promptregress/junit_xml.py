@@ -139,7 +139,7 @@ def atomic_write_texts(
 ) -> None:
     """Stage every file, restoring earlier destinations if a replacement fails."""
     with ExitStack() as cleanup, ExitStack() as discard_backups:
-        staged: dict[Path, Path] = {}
+        staged: dict[Path, tuple[Path, os.stat_result]] = {}
         backups: dict[Path, Path] = {}
         for target, text in files.items():
             if create_parents:
@@ -161,7 +161,7 @@ def atomic_write_texts(
                 if stat.S_ISREG(mode):
                     tmp_path.chmod(stat.S_IMODE(mode))
                 os.fsync(handle.fileno())
-            staged[target] = tmp_path
+                staged[target] = (tmp_path, os.fstat(handle.fileno()))
             if len(files) > 1 and mode:
                 backup_dir = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=target.parent))
                 discard_backups.callback(backup_dir.rmdir)
@@ -175,7 +175,7 @@ def atomic_write_texts(
                 backups[target] = backup
         installed: list[Path] = []
         try:
-            for target, tmp_path in staged.items():
+            for target, (tmp_path, _) in staged.items():
                 os.replace(tmp_path, target)
                 installed.append(target)
         except BaseException as exc:
@@ -183,6 +183,13 @@ def atomic_write_texts(
             for target in reversed(installed):
                 original = backups.get(target)
                 try:
+                    try:
+                        current = target.lstat()
+                    except FileNotFoundError:
+                        continue
+                    # A successful concurrent writer may already own this destination.
+                    if not os.path.samestat(current, staged[target][1]):
+                        continue
                     if original is None:
                         target.unlink(missing_ok=True)
                     else:

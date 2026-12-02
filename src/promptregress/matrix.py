@@ -267,7 +267,12 @@ def render_matrix_markdown(result: MatrixResult) -> str:
 
 def write_matrix_json(result: MatrixResult, path: str | Path) -> None:
     """Write the ranking as indented JSON."""
-    _write(path, json.dumps(matrix_to_dict(result), indent=2) + "\n")
+    _write(path, render_matrix_json(result))
+
+
+def render_matrix_json(result: MatrixResult) -> str:
+    """Return the ranking as indented JSON with a trailing newline."""
+    return json.dumps(matrix_to_dict(result), indent=2) + "\n"
 
 
 def write_matrix_markdown(result: MatrixResult, path: str | Path) -> None:

@@ -139,7 +139,7 @@ def pairwise_judge(
     else:
         win_rate = 0.0
     ci_low, ci_high = paired_bootstrap_ci(
-        scores,
+        sorted(scores),
         n_boot=n_boot,
         seed=seed,
         alpha=alpha,

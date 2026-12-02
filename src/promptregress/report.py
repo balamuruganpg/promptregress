@@ -133,7 +133,12 @@ def write_html(
 
 def write_run_json(result: RunResult, path: str | Path) -> None:
     """Write one run (not a comparison) as indented JSON."""
-    _write_text(path, json.dumps(run_to_dict(result), indent=2, allow_nan=False) + "\n")
+    _write_text(path, render_run_json(result))
+
+
+def render_run_json(result: RunResult) -> str:
+    """Return one run as indented JSON with a trailing newline."""
+    return json.dumps(run_to_dict(result), indent=2, allow_nan=False) + "\n"
 
 
 def format_text(

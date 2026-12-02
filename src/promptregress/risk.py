@@ -415,11 +415,10 @@ def load_comparison(path: str | Path) -> Comparison:
     produce an oversized difference.
     """
     target = Path(path)
-    return _comparison_from_bytes(target, target.read_bytes())
+    return _comparison_from_payload(target, _parse_comparison_json(target, target.read_bytes()))
 
 
-def _comparison_from_bytes(target: Path, data: bytes) -> Comparison:
-    payload = _parse_comparison_json(target, data)
+def _comparison_from_payload(target: Path, payload: dict[str, object]) -> Comparison:
     baseline = _run_side(payload, "baseline", target)
     candidate = _run_side(payload, "candidate", target)
     # Validate before compare_runs so a non-finite score fails here, with

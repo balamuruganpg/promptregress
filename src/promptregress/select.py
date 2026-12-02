@@ -24,8 +24,8 @@ Let ``n`` be the number of observations.
   can push this above 1. It is not clamped.
 - ``mean_drop`` is the mean of ``baseline_score - candidate_score`` over
   rows whose candidate score is strictly below the baseline score, and
-  ``0`` when there are no such rows. Gains do not cancel a drop. The sum
-  is ``math.fsum`` of those drops sorted ascending. ``compare`` stores a
+  ``0`` when there are no such rows. Gains do not cancel a drop. The mean
+  uses exact arithmetic before reporting and ranking. ``compare`` stores a
   difference inside ``1e-12`` as ``diff`` 0. This formula reads the stored
   scores, so a smaller difference still counts.
 - ``priority = (flip_rate + variance_component + mean_drop) / 3``. The
@@ -71,7 +71,7 @@ from typing import Any
 
 import yaml
 
-from promptregress.gate import _column_places, _fmt_at, _fmt_vs_zero
+from promptregress.gate import _column_places, _fmt_at
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import load_suite, strip_utf8_bom_text
 from promptregress.models import Comparison, PairedRow, Suite
@@ -283,13 +283,12 @@ def format_selection(report: Selection) -> str:
         f"ignored_history_ids={ignored}",
         f"note={report.note}",
     ]
-    priority_places = _column_places(
-        [item.priority for item in report.selected if item.priority is not None]
-    )
-    drop_places = _column_places(
-        [item.mean_drop for item in report.selected if item.mean_drop is not None]
-    )
-    lines.extend(_format_case(item, priority_places, drop_places) for item in report.selected)
+    columns = ("priority", "flip_rate", "candidate_variance", "variance_component", "mean_drop")
+    places = {
+        column: _selection_column_places([getattr(item, column) for item in report.selected])
+        for column in columns
+    }
+    lines.extend(_format_case(item, places) for item in report.selected)
     return strip_unpaired_surrogates("\n".join(lines) + "\n")
 
 
@@ -313,23 +312,31 @@ def selection_to_dict(report: Selection) -> dict[str, object]:
     }
 
 
-def _format_case(item: CasePriority, priority_places: int, drop_places: int) -> str:
+def _selection_column_places(values: Sequence[float | None]) -> int:
+    distinct = {value for value in values if value is not None and math.isfinite(value)}
+    distinct.add(0.0)
+    places = _column_places(list(distinct))
+    # Increasing precision for one pair can make another pair round alike.
+    while len({float(_fmt_at(value, places)) for value in distinct}) < len(distinct):
+        places += 1
+    return places
+
+
+def _format_case(item: CasePriority, places: dict[str, int]) -> str:
     history = "true" if item.history else "false"
+    components = " ".join(
+        f"{column}={_fmt(getattr(item, column), precision)}" for column, precision in places.items()
+    )
     return (
-        f"- {item.case_id} history={history} "
-        f"priority={_fmt(item.priority, priority_places)} "
-        f"flip_rate={_fmt(item.flip_rate)} "
-        f"candidate_variance={_fmt(item.candidate_variance)} "
-        f"variance_component={_fmt(item.variance_component)} "
-        f"mean_drop={_fmt(item.mean_drop, drop_places)} "
+        f"- {item.case_id} history={history} {components} "
         f"n_observed={item.n_observed} n_flips={item.n_flips} n_regressed={item.n_regressed}"
     )
 
 
-def _fmt(value: float | None, places: int | None = None) -> str:
+def _fmt(value: float | None, places: int) -> str:
     if value is None:
         return "-"
-    return _fmt_vs_zero(value) if places is None else _fmt_at(value, places)
+    return _fmt_at(value, places)
 
 
 def _case_to_dict(item: CasePriority) -> dict[str, object]:
@@ -471,13 +478,13 @@ def _priority_for(case_id: str, rows: tuple[_Observation, ...]) -> CasePriority:
     reported_variance = _priority_float(variance, case_id, "candidate_variance")
     reported_component = _priority_float(variance_component, case_id, "variance_component")
     drops = [
-        row.baseline_score - row.candidate_score
+        Fraction(row.baseline_score) - Fraction(row.candidate_score)
         for row in rows
         if row.candidate_score < row.baseline_score
     ]
-    mean_drop = _priority_float(_mean_of(drops) if drops else 0.0, case_id, "mean_drop")
-    # A variance that rounds to zero can still contribute a representable priority.
-    priority = (flip_rate + variance_component + Fraction(mean_drop)) / 3
+    mean_drop = sum(drops, Fraction()) / len(drops) if drops else Fraction()
+    reported_drop = _priority_float(mean_drop, case_id, "mean_drop")
+    priority = (flip_rate + variance_component + mean_drop) / 3
     return CasePriority(
         case_id=case_id,
         history=True,
@@ -485,7 +492,7 @@ def _priority_for(case_id: str, rows: tuple[_Observation, ...]) -> CasePriority:
         flip_rate=float(flip_rate),
         candidate_variance=reported_variance,
         variance_component=reported_component,
-        mean_drop=mean_drop,
+        mean_drop=reported_drop,
         n_observed=len(rows),
         n_flips=n_flips,
         n_regressed=len(drops),
@@ -500,29 +507,6 @@ def _priority_float(value: Fraction | float, case_id: str, label: str) -> float:
     if not math.isfinite(number):
         raise ValueError(f"case {case_id!r} {label} is not finite")
     return number
-
-
-def _mean_of(values: Sequence[float]) -> float:
-    """Mean via ``math.fsum`` of the values sorted ascending, divided by the count.
-
-    ``fsum`` raises ``OverflowError`` when the sum leaves the float range.
-    The mean of finite values is finite, so an equal series returns that
-    value and any other series divides before summing.
-    """
-    count = len(values)
-    if count == 0:
-        raise ValueError("mean needs at least one value")
-    ordered = sorted(values)
-    try:
-        return math.fsum(ordered) / count
-    except OverflowError:
-        first = ordered[0]
-        if all(value == first for value in ordered):
-            return float(first)
-        try:
-            return math.fsum(value / count for value in ordered)
-        except OverflowError:
-            return math.inf
 
 
 def _rank_key(item: CasePriority) -> tuple[int, float, str]:

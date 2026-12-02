@@ -68,7 +68,7 @@ from promptregress.junit_xml import strip_unpaired_surrogates
 from promptregress.loading import SuiteError, load_suite, strip_utf8_bom_text
 from promptregress.models import AssertionSpec, Case, CaseResult, RunResult
 from promptregress.report import _pooled_config_names
-from promptregress.risk import _comparison_from_bytes
+from promptregress.risk import _comparison_from_payload, _parse_comparison_json
 from promptregress.scorers import SCORERS, load_scorer_plugins
 
 Severity = Literal["error", "warning"]
@@ -440,7 +440,7 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
     is not a comparison, a non-finite score, or unpairable cases raises
     ``ValueError``. Fewer than :data:`MIN_CONFIGS` distinct configs or
     :data:`MIN_CASES` cases raises ``ValueError``. Each report counts once,
-    including copies with identical contents and multiple paths to the same file.
+    including copies with identical decoded JSON and multiple paths to the same file.
     """
     if isinstance(paths, (str, bytes)):
         raise ValueError("paths must be a sequence of comparison files")
@@ -459,12 +459,14 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
                 continue
             seen.add(identity)
             data = handle.read()
-        digest = sha256(data).digest()
+        payload = _parse_comparison_json(target, data)
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        digest = sha256(canonical.encode("ascii")).digest()
         if digest in seen_contents:
             continue
         seen_contents.add(digest)
         listed.append(str(path))
-        comparison = _comparison_from_bytes(target, data)
+        comparison = _comparison_from_payload(target, payload)
         reports.append((comparison.baseline, comparison.candidate))
     names = _pooled_config_names([[run.config_name for run in runs] for runs in reports])
     entries = [
