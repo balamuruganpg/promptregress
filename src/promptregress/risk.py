@@ -43,7 +43,7 @@ puts only one class on either side raises :class:`RiskRefusal` (a
 
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
@@ -944,7 +944,9 @@ def _holdout_fraction(value: float) -> float:
     return number
 
 
-def _parse_comparison_json(path: Path, data: bytes) -> dict[str, object]:
+def _parse_comparison_json(
+    path: Path, data: bytes, *, parse_float: Callable[[str], float] = float
+) -> dict[str, object]:
     try:
         text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     except UnicodeError as exc:
@@ -953,7 +955,7 @@ def _parse_comparison_json(path: Path, data: bytes) -> dict[str, object]:
     if text.strip() == "":
         raise ValueError(f"{path}: file is empty")
     try:
-        payload = loads_strict_json(text)
+        payload = loads_strict_json(text, parse_float=parse_float)
     except json.JSONDecodeError as exc:
         if _looks_like_history(text):
             raise ValueError(

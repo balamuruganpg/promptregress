@@ -57,6 +57,7 @@ import os
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from fractions import Fraction
 from hashlib import sha256
 from itertools import combinations
@@ -459,7 +460,8 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
                 continue
             seen.add(identity)
             data = handle.read()
-        payload = _parse_comparison_json(target, data)
+        payload = _parse_comparison_json(target, data, parse_float=_audit_float)
+        comparison = _comparison_from_payload(target, payload)
         canonical = json.dumps(
             _normalize_json_numbers(payload), sort_keys=True, separators=(",", ":")
         )
@@ -468,7 +470,6 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
             continue
         seen_contents.add(digest)
         listed.append(str(path))
-        comparison = _comparison_from_payload(target, payload)
         reports.append((comparison.baseline, comparison.candidate))
     names = _pooled_config_names([[run.config_name for run in runs] for runs in reports])
     entries = [
@@ -479,8 +480,29 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
     return _audit(entries, comparison_paths=tuple(listed))
 
 
+class _RoundedInteger(float):
+    exact: int
+
+    def __new__(cls, rounded: float, exact: int) -> "_RoundedInteger":
+        value = super().__new__(cls, rounded)
+        value.exact = exact
+        return value
+
+
+def _audit_float(token: str) -> float:
+    """Keep the exact integer spelling when binary64 loses it."""
+    rounded = float(token)
+    if abs(rounded) >= 2**53 and rounded.is_integer():
+        decimal = Decimal(token)
+        if decimal == decimal.to_integral_value() and decimal != rounded:
+            return _RoundedInteger(rounded, int(decimal))
+    return rounded
+
+
 def _normalize_json_numbers(value: object) -> object:
     """Give equal integer and floating-point JSON numbers the same spelling."""
+    if isinstance(value, _RoundedInteger):
+        return value.exact
     if isinstance(value, float) and value.is_integer():
         return int(value)
     if isinstance(value, list):

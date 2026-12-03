@@ -76,8 +76,10 @@ import os
 import re
 import stat
 import tempfile
-from collections.abc import Mapping, Sequence
-from contextlib import ExitStack
+import threading
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
+from glob import escape
 from io import BytesIO
 from pathlib import Path
 from xml.etree.ElementTree import Element, ElementTree, SubElement, indent
@@ -85,6 +87,13 @@ from xml.etree.ElementTree import Element, ElementTree, SubElement, indent
 from promptregress.gate import _fmt_pair
 from promptregress.models import CaseResult, Comparison, RunResult
 from promptregress.scorers import EXACT_KINDS, EXACT_PASS_FLOOR, GRADED_MEAN_FLOOR
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+
+_BACKUP_LOCK = threading.Lock()
 
 # XML 1.0 Char production excludes these. C0 controls (except TAB/LF/CR),
 # DEL and C1 controls except NEL (U+0085), surrogates, and FFFE/FFFF.
@@ -162,17 +171,10 @@ def atomic_write_texts(
                     tmp_path.chmod(stat.S_IMODE(mode))
                 os.fsync(handle.fileno())
                 staged[target] = (tmp_path, os.fstat(handle.fileno()))
-            if len(files) > 1 and mode:
-                backup_dir = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=target.parent))
-                discard_backups.callback(backup_dir.rmdir)
-                backup = backup_dir / "original"
-                discard_backups.callback(backup.unlink, missing_ok=True)
-                # Save the original directory entry, including a final symlink.
-                if stat.S_ISLNK(mode):
-                    backup.symlink_to(os.readlink(target), target_is_directory=target.is_dir())
-                else:
-                    os.link(target, backup)
-                backups[target] = backup
+            if len(files) > 1:
+                backups[target] = _backup_output(
+                    target, tmp_path, staged[target][1], discard_backups
+                )
         installed: list[Path] = []
         try:
             for target, (tmp_path, _) in staged.items():
@@ -183,6 +185,8 @@ def atomic_write_texts(
             for target in reversed(installed):
                 original = backups.get(target)
                 try:
+                    if original is not None:
+                        _rebase_backups(target, staged[target][1], original)
                     try:
                         current = target.lstat()
                     except FileNotFoundError:
@@ -206,7 +210,7 @@ def atomic_write_texts(
                     if original is not None:
                         try:
                             # Install only if no writer has filled the destination since the move.
-                            os.link(original, target, follow_symlinks=False)
+                            _link_backup(original, target)
                         except FileExistsError:
                             pass
                 except OSError as restore_error:
@@ -215,6 +219,93 @@ def atomic_write_texts(
                 discard_backups.pop_all()
                 raise OSError(f"{exc}; could not restore {', '.join(rollback_errors)}") from exc
             raise
+
+
+@contextmanager
+def _lock_backups(parent: Path) -> Iterator[None]:
+    """Coordinate backup bookkeeping without holding a lock during report installs."""
+    with _BACKUP_LOCK, ExitStack() as close:
+        if fcntl is not None:
+            try:
+                descriptor = os.open(parent, os.O_RDONLY)
+            except PermissionError:
+                pass  # A write/search-only directory can still accept reports.
+            else:
+                close.callback(os.close, descriptor)
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+
+
+def _backup_prefix(target: Path) -> str:
+    return f".{target.name}.rollback."
+
+
+def _backup_output(target: Path, staged: Path, info: os.stat_result, cleanup: ExitStack) -> Path:
+    backup_dir = target.with_name(f"{_backup_prefix(target)}{info.st_ino}")
+    original = backup_dir / "original"
+    with _lock_backups(target.parent):
+        backup_dir.mkdir(mode=0o700)
+        cleanup.callback(_discard_backup, backup_dir)
+        # Keep the staged inode reserved while other writers can back it up.
+        os.link(staged, backup_dir / "staged")
+        try:
+            current = target.lstat()
+        except FileNotFoundError:
+            return original
+        if stat.S_ISLNK(current.st_mode):
+            original.symlink_to(os.readlink(target), target_is_directory=target.is_dir())
+        else:
+            os.link(target, original)
+            # Use the inode we actually backed up if the destination changed during staging.
+            earlier = target.with_name(f"{_backup_prefix(target)}{original.lstat().st_ino}")
+            if (earlier / "failed").is_file():
+                original.unlink()
+                _link_backup(earlier / "original", original)
+    return original
+
+
+def _discard_backup(directory: Path) -> None:
+    with _lock_backups(directory.parent):
+        for name in ("original", "staged", "failed"):
+            (directory / name).unlink(missing_ok=True)
+        directory.rmdir()
+
+
+def _link_backup(original: Path, backup: Path) -> None:
+    try:
+        os.link(original, backup, follow_symlinks=False)
+    except FileNotFoundError:
+        if original.exists() or original.is_symlink():
+            raise
+
+
+def _rebase_backups(target: Path, failed: os.stat_result, original: Path) -> None:
+    """Move snapshots of a failed output back to its own predecessor."""
+    prefix = _backup_prefix(target)
+    with _lock_backups(target.parent):
+        (original.parent / "failed").touch()
+        for entry in target.parent.glob(f"{escape(prefix)}*"):
+            if (
+                entry == original.parent
+                or not entry.name[len(prefix) :].isdigit()
+                or entry.is_symlink()
+            ):
+                continue
+            backup = entry / "original"
+            try:
+                saved = backup.lstat()
+            except (FileNotFoundError, NotADirectoryError, PermissionError):
+                continue
+            if os.path.samestat(saved, failed):
+                replacement = original.parent / "replacement"
+                try:
+                    _link_backup(original, replacement)
+                    if replacement.exists() or replacement.is_symlink():
+                        os.replace(replacement, backup)
+                    else:
+                        backup.unlink()
+                finally:
+                    replacement.unlink(missing_ok=True)
 
 
 def paths_same_file(left: str | Path, right: str | Path) -> bool:

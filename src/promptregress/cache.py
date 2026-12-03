@@ -164,10 +164,42 @@ class ResponseCache:
 
     def _path(self, provider_name: str, model: str, prompt: str) -> Path:
         path = self.directory / f"{self.key(provider_name, model, prompt)}.json"
+        directory_link = None
+        if self._protected_paths:
+            try:
+                info = path.lstat()
+                if stat.S_ISLNK(info.st_mode) and path.is_dir():
+                    directory_link = info
+            except FileNotFoundError:
+                pass
         for label, protected in self._protected_paths:
-            if paths_same_file(path, protected):
+            if paths_same_file(path, protected) or (
+                directory_link is not None and _uses_directory_link(protected, directory_link)
+            ):
                 raise ValueError(f"--cache entry {path} must be a different path from {label}")
         return path
+
+
+def _uses_directory_link(path: Path, entry: os.stat_result) -> bool:
+    """Check symlinks along the route, including links reached through other links."""
+    pending = [path]
+    seen: set[tuple[int, int]] = set()
+    while pending:
+        path = pending.pop()
+        for prefix in (path, *path.parents):
+            try:
+                info = prefix.lstat()
+                if not stat.S_ISLNK(info.st_mode):
+                    continue
+                if os.path.samestat(info, entry):
+                    return True
+                identity = (info.st_dev, info.st_ino)
+                if identity not in seen:
+                    seen.add(identity)
+                    pending.append(prefix.parent / prefix.readlink())
+            except OSError:
+                continue
+    return False
 
 
 def _escape_cache_field(value: str) -> str:

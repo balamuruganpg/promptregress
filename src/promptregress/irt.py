@@ -270,10 +270,13 @@ def fit_2pl(
 ) -> IRTResult:
     """Fit 2PL parameters by seeded full-batch gradient descent.
 
-    ``matrix`` is ``[model][case]`` with entries in ``[0, 1]``. See the
-    module docstring for what this fit does not claim.
+    ``matrix`` is ``[model][case]`` with entries in ``[0, 1]``. The fit uses
+    case-ID order and returns cases in the supplied column order.
     """
     rows = _checked_matrix(matrix, case_ids, model_names)
+    # Seeded jitter and gradient sums must see the same case order on every fit.
+    case_order = sorted(range(len(case_ids)), key=case_ids.__getitem__)
+    rows = [[row[index] for index in case_order] for row in rows]
     # Accumulate item gradients in response order so permuting the input
     # models cannot shift the result through floating-point summation.
     ordered_rows = sorted(zip(rows, model_names, strict=True), key=lambda item: item[0])
@@ -335,17 +338,17 @@ def fit_2pl(
             ability[model_index] -= center
         for case_index in range(n_cases):
             difficulty[case_index] = _clip(difficulty[case_index] - center, -_B_LIMIT, _B_LIMIT)
-    cases = [
-        CaseIRT(
-            case_id=case_ids[index],
+    cases = {
+        original_index: CaseIRT(
+            case_id=case_ids[original_index],
             a=discrimination[index],
             b=difficulty[index],
             low_discrimination=discrimination[index] < min_a,
             very_hard=difficulty[index] >= hard,
             very_easy=difficulty[index] <= easy,
         )
-        for index in range(n_cases)
-    ]
+        for index, original_index in enumerate(case_order)
+    }
     details = list(_NOTES)
     if _responses_identical(rows):
         abilities = [ModelAbility(model=name, theta=0.0, rank=1) for name in sorted(model_names)]
@@ -368,7 +371,7 @@ def fit_2pl(
             for rank, (theta, _, name) in enumerate(ordered, start=1)
         ]
     return IRTResult(
-        cases=cases,
+        cases=[cases[index] for index in range(n_cases)],
         abilities=abilities,
         iterations=iterations,
         seed=seed,

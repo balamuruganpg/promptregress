@@ -4,7 +4,7 @@ import csv
 import io
 import json
 import math
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -339,9 +339,9 @@ def _strict_object_pairs(pairs: list[tuple[Any, Any]]) -> dict[Any, Any]:
     return mapping
 
 
-def loads_strict_json(text: str) -> Any:
+def loads_strict_json(text: str, *, parse_float: Callable[[str], float] = float) -> Any:
     """Parse JSON, rejecting a repeated object key instead of keeping the last."""
-    return json.loads(text, object_pairs_hook=_strict_object_pairs)
+    return json.loads(text, object_pairs_hook=_strict_object_pairs, parse_float=parse_float)
 
 
 def loads_strict_yaml(text: str) -> Any:
