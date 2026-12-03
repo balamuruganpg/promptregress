@@ -78,7 +78,7 @@ import stat
 import tempfile
 import threading
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from glob import escape
 from io import BytesIO
 from pathlib import Path
@@ -219,6 +219,11 @@ def atomic_write_texts(
                 discard_backups.pop_all()
                 raise OSError(f"{exc}; could not restore {', '.join(rollback_errors)}") from exc
             raise
+        else:
+            for target, original in backups.items():
+                # Bookkeeping can race with a destination being removed after commit.
+                with suppress(OSError):
+                    _rebase_backups(target, staged[target][1], original, committed=True)
 
 
 @contextmanager
@@ -279,11 +284,21 @@ def _link_backup(original: Path, backup: Path) -> None:
             raise
 
 
-def _rebase_backups(target: Path, failed: os.stat_result, original: Path) -> None:
-    """Move snapshots of a failed output back to its own predecessor."""
+def _rebase_backups(
+    target: Path, installed: os.stat_result, original: Path, *, committed: bool = False
+) -> None:
+    """Update concurrent writers' rollback snapshots after commit or failure."""
     prefix = _backup_prefix(target)
     with _lock_backups(target.parent):
-        (original.parent / "failed").touch()
+        if committed:
+            if not os.path.samestat(target.lstat(), installed):
+                return
+            # A writer staged before this commit can still replace this output.
+            # Give it the committed inode as its rollback predecessor.
+            source = original.parent / "staged"
+        else:
+            (original.parent / "failed").touch()
+            source = original
         for entry in target.parent.glob(f"{escape(prefix)}*"):
             if (
                 entry == original.parent
@@ -292,20 +307,25 @@ def _rebase_backups(target: Path, failed: os.stat_result, original: Path) -> Non
             ):
                 continue
             backup = entry / "original"
-            try:
-                saved = backup.lstat()
-            except (FileNotFoundError, NotADirectoryError, PermissionError):
-                continue
-            if os.path.samestat(saved, failed):
-                replacement = original.parent / "replacement"
+            if not committed:
                 try:
-                    _link_backup(original, replacement)
-                    if replacement.exists() or replacement.is_symlink():
-                        os.replace(replacement, backup)
-                    else:
-                        backup.unlink()
-                finally:
-                    replacement.unlink(missing_ok=True)
+                    saved = backup.lstat()
+                except (FileNotFoundError, NotADirectoryError, PermissionError):
+                    continue
+                if not os.path.samestat(saved, installed):
+                    continue
+            replacement = original.parent / "replacement"
+            try:
+                _link_backup(source, replacement)
+                if replacement.exists() or replacement.is_symlink():
+                    os.replace(replacement, backup)
+                else:
+                    backup.unlink()
+            except OSError:
+                if not committed:
+                    raise
+            finally:
+                replacement.unlink(missing_ok=True)
 
 
 def paths_same_file(left: str | Path, right: str | Path) -> bool:

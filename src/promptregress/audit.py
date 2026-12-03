@@ -462,9 +462,8 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
             data = handle.read()
         payload = _parse_comparison_json(target, data, parse_float=_audit_float)
         comparison = _comparison_from_payload(target, payload)
-        canonical = json.dumps(
-            _normalize_json_numbers(payload), sort_keys=True, separators=(",", ":")
-        )
+        _validate_summary_counts(target, payload)
+        canonical = _canonical_json(payload)
         digest = sha256(canonical.encode("ascii")).digest()
         if digest in seen_contents:
             continue
@@ -480,36 +479,69 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
     return _audit(entries, comparison_paths=tuple(listed))
 
 
-class _RoundedInteger(float):
-    exact: int
+def _validate_summary_counts(path: Path, payload: dict[str, object]) -> None:
+    """Check stored counts that are recomputed from cases but included in the digest."""
+    outcomes = ("wins", "losses", "ties")
+    _validate_counts(payload, (*outcomes, "mcnemar_b", "mcnemar_c"), f"{path}: ")
+    for side in ("baseline", "candidate"):
+        run = payload.get(side)
+        if isinstance(run, dict):
+            _validate_counts(
+                run,
+                ("total_prompt_tokens", "total_completion_tokens", "total_tokens", "n_cached"),
+                f"{path}: {side}.",
+            )
+    slices = payload.get("slices")
+    if isinstance(slices, list):
+        for index, row in enumerate(slices):
+            if isinstance(row, dict):
+                _validate_counts(row, ("n", *outcomes), f"{path}: slices[{index}].")
 
-    def __new__(cls, rounded: float, exact: int) -> "_RoundedInteger":
+
+def _validate_counts(fields: dict[str, object], keys: tuple[str, ...], label: str) -> None:
+    for key in keys:
+        if key in fields:
+            value = fields[key]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{label}{key} must be a non-negative integer")
+
+
+class _RoundedNumber(float):
+    exact: Decimal
+
+    def __new__(cls, rounded: float, exact: Decimal) -> "_RoundedNumber":
         value = super().__new__(cls, rounded)
         value.exact = exact
         return value
 
 
 def _audit_float(token: str) -> float:
-    """Keep the exact integer spelling when binary64 loses it."""
+    """Keep the exact number for hashing when it rounds to a large integer."""
     rounded = float(token)
     if abs(rounded) >= 2**53 and rounded.is_integer():
         decimal = Decimal(token)
-        if decimal == decimal.to_integral_value() and decimal != rounded:
-            return _RoundedInteger(rounded, int(decimal))
+        if decimal != rounded:
+            return _RoundedNumber(rounded, decimal)
     return rounded
 
 
-def _normalize_json_numbers(value: object) -> object:
-    """Give equal integer and floating-point JSON numbers the same spelling."""
-    if isinstance(value, _RoundedInteger):
-        return value.exact
+def _canonical_json(value: object) -> str:
+    """Serialize sorted JSON with a common spelling for equivalent numbers."""
+    if isinstance(value, _RoundedNumber):
+        if value.exact == value.exact.to_integral_value():
+            return str(int(value.exact))
+        return format(value.exact, "f").rstrip("0")
     if isinstance(value, float) and value.is_integer():
-        return int(value)
+        return str(int(value))
     if isinstance(value, list):
-        return [_normalize_json_numbers(item) for item in value]
+        return "[" + ",".join(_canonical_json(item) for item in value) + "]"
     if isinstance(value, dict):
-        return {key: _normalize_json_numbers(item) for key, item in value.items()}
-    return value
+        return (
+            "{"
+            + ",".join(f"{json.dumps(key)}:{_canonical_json(value[key])}" for key in sorted(value))
+            + "}"
+        )
+    return json.dumps(value)
 
 
 def audit_runs(runs: Sequence[RunResult]) -> SuiteAuditReport:

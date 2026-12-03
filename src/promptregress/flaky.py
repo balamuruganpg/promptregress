@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from promptregress.baseline import _NAME, _saved_at, baselines_dir, load_baseline
-from promptregress.gate import _column_places, _distinct_column_places, _fmt_at
+from promptregress.gate import _distinct_column_places, _fmt_at
 from promptregress.models import RunResult
 
 _DEFINITIONS = {
@@ -137,7 +137,7 @@ def format_flaky(report: FlakyReport) -> str:
     score_places = _distinct_column_places(
         [value for case in report.cases for value in (case.mean, case.minimum, case.maximum)]
     )
-    sd_places = _column_places([case.sd for case in report.cases])
+    sd_places = _distinct_column_places([case.sd for case in report.cases])
     body = [_case_cells(case, score_places, sd_places) for case in report.cases]
     widths = [len(column) for column in header]
     for row in body:

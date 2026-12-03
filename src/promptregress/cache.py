@@ -169,7 +169,7 @@ class ResponseCache:
             try:
                 info = path.lstat()
                 if stat.S_ISLNK(info.st_mode) and path.is_dir():
-                    directory_link = info
+                    directory_link = _directory_entry(path)
             except FileNotFoundError:
                 pass
         for label, protected in self._protected_paths:
@@ -180,10 +180,16 @@ class ResponseCache:
         return path
 
 
-def _uses_directory_link(path: Path, entry: os.stat_result) -> bool:
+def _directory_entry(path: Path) -> tuple[int, int, str]:
+    """Identify the parent directory and entry name, even through a parent alias."""
+    parent = path.parent.stat()
+    return parent.st_dev, parent.st_ino, os.path.normcase(path.name)
+
+
+def _uses_directory_link(path: Path, entry: tuple[int, int, str]) -> bool:
     """Check symlinks along the route, including links reached through other links."""
     pending = [path]
-    seen: set[tuple[int, int]] = set()
+    seen: set[tuple[int, int, str]] = set()
     while pending:
         path = pending.pop()
         for prefix in (path, *path.parents):
@@ -191,9 +197,9 @@ def _uses_directory_link(path: Path, entry: os.stat_result) -> bool:
                 info = prefix.lstat()
                 if not stat.S_ISLNK(info.st_mode):
                     continue
-                if os.path.samestat(info, entry):
+                identity = _directory_entry(prefix)
+                if identity == entry:
                     return True
-                identity = (info.st_dev, info.st_ino)
                 if identity not in seen:
                     seen.add(identity)
                     pending.append(prefix.parent / prefix.readlink())
