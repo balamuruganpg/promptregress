@@ -164,20 +164,34 @@ class ResponseCache:
 
     def _path(self, provider_name: str, model: str, prompt: str) -> Path:
         path = self.directory / f"{self.key(provider_name, model, prompt)}.json"
-        directory_link = None
+        symlink_entry = None
+        symlink_info = None
         if self._protected_paths:
             try:
                 info = path.lstat()
-                if stat.S_ISLNK(info.st_mode) and path.is_dir():
-                    directory_link = _directory_entry(path)
+                if stat.S_ISLNK(info.st_mode):
+                    symlink_entry = _directory_entry(path)
+                    symlink_info = info
             except FileNotFoundError:
                 pass
         for label, protected in self._protected_paths:
-            if paths_same_file(path, protected) or (
-                directory_link is not None and _uses_directory_link(protected, directory_link)
+            uses_entry = symlink_entry is not None and _uses_symlink_entry(protected, symlink_entry)
+            if uses_entry or (
+                paths_same_file(path, protected)
+                and not _shares_symlink_inode(protected, symlink_info)
             ):
                 raise ValueError(f"--cache entry {path} must be a different path from {label}")
         return path
+
+
+def _shares_symlink_inode(path: Path, symlink: os.stat_result | None) -> bool:
+    """Check for a hard link to the symlink itself, which survives entry replacement."""
+    if symlink is None or symlink.st_nlink < 2:
+        return False
+    try:
+        return os.path.samestat(path.lstat(), symlink)
+    except OSError:
+        return False
 
 
 def _directory_entry(path: Path) -> tuple[int, int, str]:
@@ -186,7 +200,7 @@ def _directory_entry(path: Path) -> tuple[int, int, str]:
     return parent.st_dev, parent.st_ino, os.path.normcase(path.name)
 
 
-def _uses_directory_link(path: Path, entry: tuple[int, int, str]) -> bool:
+def _uses_symlink_entry(path: Path, entry: tuple[int, int, str]) -> bool:
     """Check symlinks along the route, including links reached through other links."""
     pending = [path]
     seen: set[tuple[int, int, str]] = set()

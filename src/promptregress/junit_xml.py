@@ -150,6 +150,7 @@ def atomic_write_texts(
     with ExitStack() as cleanup, ExitStack() as discard_backups:
         staged: dict[Path, tuple[Path, os.stat_result]] = {}
         backups: dict[Path, Path] = {}
+        can_rollback = len(files) > 1
         for target, text in files.items():
             if create_parents:
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -171,10 +172,14 @@ def atomic_write_texts(
                     tmp_path.chmod(stat.S_IMODE(mode))
                 os.fsync(handle.fileno())
                 staged[target] = (tmp_path, os.fstat(handle.fileno()))
-            if len(files) > 1:
+            try:
                 backups[target] = _backup_output(
-                    target, tmp_path, staged[target][1], discard_backups
+                    target, tmp_path, staged[target][1], discard_backups, snapshot=can_rollback
                 )
+            except OSError:
+                # Single-output writers can still install on filesystems without hard links.
+                if can_rollback:
+                    raise
         installed: list[Path] = []
         try:
             for target, (tmp_path, _) in staged.items():
@@ -245,7 +250,9 @@ def _backup_prefix(target: Path) -> str:
     return f".{target.name}.rollback."
 
 
-def _backup_output(target: Path, staged: Path, info: os.stat_result, cleanup: ExitStack) -> Path:
+def _backup_output(
+    target: Path, staged: Path, info: os.stat_result, cleanup: ExitStack, *, snapshot: bool
+) -> Path:
     backup_dir = target.with_name(f"{_backup_prefix(target)}{info.st_ino}")
     original = backup_dir / "original"
     with _lock_backups(target.parent):
@@ -253,6 +260,8 @@ def _backup_output(target: Path, staged: Path, info: os.stat_result, cleanup: Ex
         cleanup.callback(_discard_backup, backup_dir)
         # Keep the staged inode reserved while other writers can back it up.
         os.link(staged, backup_dir / "staged")
+        if not snapshot:
+            return original
         try:
             current = target.lstat()
         except FileNotFoundError:
@@ -271,7 +280,7 @@ def _backup_output(target: Path, staged: Path, info: os.stat_result, cleanup: Ex
 
 def _discard_backup(directory: Path) -> None:
     with _lock_backups(directory.parent):
-        for name in ("original", "staged", "failed"):
+        for name in ("original", "staged", "failed", "committed"):
             (directory / name).unlink(missing_ok=True)
         directory.rmdir()
 
@@ -291,10 +300,14 @@ def _rebase_backups(
     prefix = _backup_prefix(target)
     with _lock_backups(target.parent):
         if committed:
-            if not os.path.samestat(target.lstat(), installed):
-                return
-            # A writer staged before this commit can still replace this output.
-            # Give it the committed inode as its rollback predecessor.
+            (original.parent / "committed").touch()
+            current = target.lstat()
+            if not os.path.samestat(current, installed):
+                owner = target.with_name(f"{prefix}{current.st_ino}")
+                # A pending writer can already have displaced this inode. Its rollback
+                # still needs the commit. A subsequent commit takes precedence.
+                if not (owner / "staged").is_file() or (owner / "committed").is_file():
+                    return
             source = original.parent / "staged"
         else:
             (original.parent / "failed").touch()

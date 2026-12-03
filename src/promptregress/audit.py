@@ -480,7 +480,7 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
 
 
 def _validate_summary_counts(path: Path, payload: dict[str, object]) -> None:
-    """Check stored counts that are recomputed from cases but included in the digest."""
+    """Check stored counts included in the digest and unused by the analysis."""
     outcomes = ("wins", "losses", "ties")
     _validate_counts(payload, (*outcomes, "mcnemar_b", "mcnemar_c"), f"{path}: ")
     for side in ("baseline", "candidate"):
@@ -491,11 +491,26 @@ def _validate_summary_counts(path: Path, payload: dict[str, object]) -> None:
                 ("total_prompt_tokens", "total_completion_tokens", "total_tokens", "n_cached"),
                 f"{path}: {side}.",
             )
-    slices = payload.get("slices")
-    if isinstance(slices, list):
-        for index, row in enumerate(slices):
+    pairwise = payload.get("pairwise")
+    if isinstance(pairwise, dict):
+        _validate_counts(pairwise, (*outcomes, "n_boot"), f"{path}: pairwise.")
+    for section, keys in (
+        ("slices", ("n", *outcomes)),
+        ("judge_agreement", ("n_cases", "n_judges")),
+    ):
+        _validate_count_rows(payload.get(section), keys, f"{path}: {section}")
+    clustering = payload.get("failure_clustering")
+    if isinstance(clustering, dict):
+        _validate_count_rows(
+            clustering.get("clusters"), ("size",), f"{path}: failure_clustering.clusters"
+        )
+
+
+def _validate_count_rows(rows: object, keys: tuple[str, ...], label: str) -> None:
+    if isinstance(rows, list):
+        for index, row in enumerate(rows):
             if isinstance(row, dict):
-                _validate_counts(row, ("n", *outcomes), f"{path}: slices[{index}].")
+                _validate_counts(row, keys, f"{label}[{index}].")
 
 
 def _validate_counts(fields: dict[str, object], keys: tuple[str, ...], label: str) -> None:
@@ -518,7 +533,8 @@ class _RoundedNumber(float):
 def _audit_float(token: str) -> float:
     """Keep the exact number for hashing when it rounds to a large integer."""
     rounded = float(token)
-    if abs(rounded) >= 2**53 and rounded.is_integer():
+    # Binary64 spacing is already one at 2**52, where fractions start rounding to integers.
+    if abs(rounded) >= 2**52 and rounded.is_integer():
         decimal = Decimal(token)
         if decimal != rounded:
             return _RoundedNumber(rounded, decimal)
