@@ -71,6 +71,7 @@ from promptregress.models import AssertionSpec, Case, CaseResult, RunResult
 from promptregress.report import _pooled_config_names
 from promptregress.risk import _comparison_from_payload, _parse_comparison_json
 from promptregress.scorers import SCORERS, load_scorer_plugins
+from promptregress.stats import _CI_METHODS
 
 Severity = Literal["error", "warning"]
 
@@ -462,7 +463,7 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
             data = handle.read()
         payload = _parse_comparison_json(target, data, parse_float=_audit_float)
         comparison = _comparison_from_payload(target, payload)
-        _validate_summary_counts(target, payload)
+        _validate_summary_fields(target, payload)
         canonical = _canonical_json(payload)
         digest = sha256(canonical.encode("ascii")).digest()
         if digest in seen_contents:
@@ -479,8 +480,8 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
     return _audit(entries, comparison_paths=tuple(listed))
 
 
-def _validate_summary_counts(path: Path, payload: dict[str, object]) -> None:
-    """Check stored counts included in the digest and unused by the analysis."""
+def _validate_summary_fields(path: Path, payload: dict[str, object]) -> None:
+    """Check stored counts and bootstrap settings that contribute to the digest."""
     outcomes = ("wins", "losses", "ties")
     _validate_counts(payload, (*outcomes, "mcnemar_b", "mcnemar_c"), f"{path}: ")
     for side in ("baseline", "candidate"):
@@ -500,6 +501,17 @@ def _validate_summary_counts(path: Path, payload: dict[str, object]) -> None:
             seed = pairwise["seed"]
             if isinstance(seed, bool) or not isinstance(seed, int):
                 raise ValueError(f"{path}: pairwise.seed must be an integer")
+        if "alpha" in pairwise:
+            try:
+                alpha = float(pairwise["alpha"])
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"{path}: pairwise.alpha must be in [0, 1)") from exc
+            if not 0 <= alpha < 1:
+                raise ValueError(f"{path}: pairwise.alpha must be in [0, 1)")
+        if "ci_method" in pairwise:
+            method = pairwise["ci_method"]
+            if not isinstance(method, str) or method not in _CI_METHODS:
+                raise ValueError(f"{path}: pairwise.ci_method must be 'percentile' or 'bca'")
     for section, keys in (
         ("slices", ("n", *outcomes)),
         ("judge_agreement", ("n_cases", "n_judges")),
@@ -537,15 +549,14 @@ class _RoundedNumber(float):
 
 
 def _audit_float(token: str) -> float:
-    """Keep the exact number when a JSON float rounds to an integer."""
+    """Keep the exact decimal available for latency digests."""
     rounded = float(token)
-    if rounded.is_integer():
+    if math.isfinite(rounded):
         try:
             exact = Decimal(token)
         except InvalidOperation:
             return rounded  # An exponent outside Decimal's range can underflow to zero.
-        if exact != rounded:
-            return _RoundedNumber(rounded, exact)
+        return _RoundedNumber(rounded, exact)
     return rounded
 
 

@@ -271,15 +271,21 @@ def _backup_output(
         cleanup.callback(_discard_backup, backup_dir)
         # Keep the staged inode reserved while other writers can back it up.
         os.link(staged, backup_dir / "staged")
-        current = _output_stat(target) if snapshot else None
+        current = _output_stat(target)
         if current is not None:
             if stat.S_ISLNK(current.st_mode):
-                original.symlink_to(os.readlink(target), target_is_directory=target.is_dir())
+                if snapshot:
+                    original.symlink_to(os.readlink(target), target_is_directory=target.is_dir())
             else:
-                os.link(target, original)
-                # Use the inode we actually backed up if the destination changed during staging.
-                earlier = target.with_name(f"{_backup_prefix(target)}{original.lstat().st_ino}")
-                if (earlier / "failed").is_file():
+                if snapshot:
+                    os.link(target, original)
+                    current = original.lstat()
+                earlier = target.with_name(f"{_backup_prefix(target)}{current.st_ino}")
+                previous = earlier / "staged"
+                if previous.is_file() and not (earlier / "pending").exists():
+                    # Keep install order independent of the mutable rollback snapshot.
+                    _link_backup(previous, backup_dir / "predecessor")
+                if snapshot and (earlier / "failed").is_file():
                     original.unlink()
                     _link_backup(earlier / "original", original)
         # Consuming this name tells other writers the rename has happened, even if
@@ -294,7 +300,15 @@ def _discard_backup(directory: Path) -> None:
         if recovery.is_dir():
             (recovery / "original").unlink(missing_ok=True)
             recovery.rmdir()
-        for name in ("original", "pending", "staged", "failed", "committed", "superseded"):
+        for name in (
+            "original",
+            "pending",
+            "staged",
+            "predecessor",
+            "failed",
+            "committed",
+            "superseded",
+        ):
             (directory / name).unlink(missing_ok=True)
         directory.rmdir()
 
@@ -316,6 +330,23 @@ def _replace_backup(source: Path, backup: Path, replacement: Path) -> None:
             backup.unlink(missing_ok=True)
     finally:
         replacement.unlink(missing_ok=True)
+
+
+def _predecessor_backups(directory: Path, prefix: str) -> Iterator[Path]:
+    """Follow the in-flight installs that preceded this one."""
+    while directory.is_dir():
+        previous = _output_stat(directory / "predecessor")
+        if previous is None:
+            break
+        directory = directory.with_name(f"{prefix}{previous.st_ino}")
+        yield directory
+
+
+def _is_newer_install(info: os.stat_result | None, directory: Path, prefix: str) -> bool:
+    if info is None:
+        return False
+    other = directory.with_name(f"{prefix}{info.st_ino}")
+    return directory in _predecessor_backups(other, prefix)
 
 
 def _rebase_backups(
@@ -344,11 +375,12 @@ def _rebase_backups(
                 recovery = directory / "recovery"
                 if recovery.is_dir():
                     saved = _output_stat(recovery / "original")
-                    if current is None:
-                        with suppress(FileExistsError):
-                            _link_backup(source, target)
-                    elif saved is not None and os.path.samestat(current, saved):
-                        _restore_output(target, saved, source, cleanup)
+                    if not _is_newer_install(saved, directory, prefix):
+                        if current is None:
+                            with suppress(FileExistsError):
+                                _link_backup(source, target)
+                        elif saved is not None and os.path.samestat(current, saved):
+                            _restore_output(target, saved, source, cleanup)
                     current = _output_stat(target)
                 if current is None:
                     return
@@ -357,6 +389,9 @@ def _rebase_backups(
                     # An unfinished writer can still need this commit for rollback.
                     if not (owner / "staged").is_file() or (owner / "committed").is_file():
                         return
+                for earlier in _predecessor_backups(directory, prefix):
+                    if (earlier / "staged").is_file():
+                        (earlier / "superseded").touch()
         else:
             (directory / "failed").touch()
             source = original
@@ -391,6 +426,9 @@ def _rebase_backups(
                 if not os.path.samestat(saved, installed):
                     continue
             try:
+                if committed and not owns_target:
+                    if _is_newer_install(_output_stat(backup), directory, prefix):
+                        continue
                 _replace_backup(source, backup, replacement)
             except OSError:
                 if not committed:
