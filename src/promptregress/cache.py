@@ -165,33 +165,20 @@ class ResponseCache:
     def _path(self, provider_name: str, model: str, prompt: str) -> Path:
         path = self.directory / f"{self.key(provider_name, model, prompt)}.json"
         symlink_entry = None
-        symlink_info = None
         if self._protected_paths:
             try:
                 info = path.lstat()
                 if stat.S_ISLNK(info.st_mode):
-                    symlink_entry = _directory_entry(path)
-                    symlink_info = info
+                    symlink_entry = (_directory_entry(path), info)
             except FileNotFoundError:
                 pass
         for label, protected in self._protected_paths:
-            uses_entry = symlink_entry is not None and _uses_symlink_entry(protected, symlink_entry)
-            if uses_entry or (
-                paths_same_file(path, protected)
-                and not _shares_symlink_inode(protected, symlink_info)
-            ):
+            uses_entry, has_alias = (
+                _symlink_route(protected, *symlink_entry) if symlink_entry else (False, False)
+            )
+            if uses_entry or (paths_same_file(path, protected) and not has_alias):
                 raise ValueError(f"--cache entry {path} must be a different path from {label}")
         return path
-
-
-def _shares_symlink_inode(path: Path, symlink: os.stat_result | None) -> bool:
-    """Check for a hard link to the symlink itself, which survives entry replacement."""
-    if symlink is None or symlink.st_nlink < 2:
-        return False
-    try:
-        return os.path.samestat(path.lstat(), symlink)
-    except OSError:
-        return False
 
 
 def _directory_entry(path: Path) -> tuple[int, int, str]:
@@ -200,10 +187,13 @@ def _directory_entry(path: Path) -> tuple[int, int, str]:
     return parent.st_dev, parent.st_ino, os.path.normcase(path.name)
 
 
-def _uses_symlink_entry(path: Path, entry: tuple[int, int, str]) -> bool:
-    """Check symlinks along the route, including links reached through other links."""
+def _symlink_route(
+    path: Path, entry: tuple[int, int, str], symlink: os.stat_result
+) -> tuple[bool, bool]:
+    """Check whether the route traverses the cache entry or a hard link to it."""
     pending = [path]
     seen: set[tuple[int, int, str]] = set()
+    has_alias = False
     while pending:
         path = pending.pop()
         for prefix in (path, *path.parents):
@@ -213,13 +203,15 @@ def _uses_symlink_entry(path: Path, entry: tuple[int, int, str]) -> bool:
                     continue
                 identity = _directory_entry(prefix)
                 if identity == entry:
-                    return True
+                    return True, has_alias
+                if symlink.st_nlink > 1 and os.path.samestat(info, symlink):
+                    has_alias = True
                 if identity not in seen:
                     seen.add(identity)
                     pending.append(prefix.parent / prefix.readlink())
             except OSError:
                 continue
-    return False
+    return False, has_alias
 
 
 def _escape_cache_field(value: str) -> str:

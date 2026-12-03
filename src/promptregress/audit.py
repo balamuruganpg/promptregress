@@ -57,7 +57,7 @@ import os
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from hashlib import sha256
 from itertools import combinations
@@ -494,6 +494,12 @@ def _validate_summary_counts(path: Path, payload: dict[str, object]) -> None:
     pairwise = payload.get("pairwise")
     if isinstance(pairwise, dict):
         _validate_counts(pairwise, (*outcomes, "n_boot"), f"{path}: pairwise.")
+        if pairwise.get("n_boot") == 0:
+            raise ValueError(f"{path}: pairwise.n_boot must be an integer >= 1")
+        if "seed" in pairwise:
+            seed = pairwise["seed"]
+            if isinstance(seed, bool) or not isinstance(seed, int):
+                raise ValueError(f"{path}: pairwise.seed must be an integer")
     for section, keys in (
         ("slices", ("n", *outcomes)),
         ("judge_agreement", ("n_cases", "n_judges")),
@@ -531,22 +537,25 @@ class _RoundedNumber(float):
 
 
 def _audit_float(token: str) -> float:
-    """Keep the exact number for hashing when it rounds to a large integer."""
+    """Keep the exact number when a JSON float rounds to an integer."""
     rounded = float(token)
-    # Binary64 spacing is already one at 2**52, where fractions start rounding to integers.
-    if abs(rounded) >= 2**52 and rounded.is_integer():
-        decimal = Decimal(token)
-        if decimal != rounded:
-            return _RoundedNumber(rounded, decimal)
+    if rounded.is_integer():
+        try:
+            exact = Decimal(token)
+        except InvalidOperation:
+            return rounded  # An exponent outside Decimal's range can underflow to zero.
+        if exact != rounded:
+            return _RoundedNumber(rounded, exact)
     return rounded
 
 
-def _canonical_json(value: object) -> str:
+def _canonical_json(value: object, *, latency: bool = False) -> str:
     """Serialize sorted JSON with a common spelling for equivalent numbers."""
-    if isinstance(value, _RoundedNumber):
+    if isinstance(value, _RoundedNumber) and (latency or abs(value) >= 2**52):
         if value.exact == value.exact.to_integral_value():
             return str(int(value.exact))
-        return format(value.exact, "f").rstrip("0")
+        coefficient, exponent = format(value.exact, "e").split("e")
+        return f"{coefficient.rstrip('0').rstrip('.')}e{exponent}"
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     if isinstance(value, list):
@@ -554,7 +563,11 @@ def _canonical_json(value: object) -> str:
     if isinstance(value, dict):
         return (
             "{"
-            + ",".join(f"{json.dumps(key)}:{_canonical_json(value[key])}" for key in sorted(value))
+            + ",".join(
+                f"{json.dumps(key)}:"
+                + _canonical_json(value[key], latency=key.endswith("latency_ms"))
+                for key in sorted(value)
+            )
             + "}"
         )
     return json.dumps(value)

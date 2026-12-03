@@ -183,7 +183,9 @@ def atomic_write_texts(
         installed: list[Path] = []
         try:
             for target, (tmp_path, _) in staged.items():
-                os.replace(tmp_path, target)
+                original = backups.get(target)
+                source = tmp_path if original is None else original.with_name("pending")
+                os.replace(source, target)
                 installed.append(target)
         except BaseException as exc:
             rollback_errors = []
@@ -191,33 +193,8 @@ def atomic_write_texts(
                 original = backups.get(target)
                 try:
                     if original is not None:
-                        _rebase_backups(target, staged[target][1], original)
-                    try:
-                        current = target.lstat()
-                    except FileNotFoundError:
-                        continue
-                    # A successful concurrent writer may already own this destination.
-                    if not os.path.samestat(current, staged[target][1]):
-                        continue
-                    # Move the entry aside so we can verify the inode we actually removed.
-                    descriptor, moved_name = tempfile.mkstemp(
-                        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
-                    )
-                    moved = Path(moved_name)
-                    discard_backups.callback(moved.unlink, missing_ok=True)
-                    os.close(descriptor)
-                    try:
-                        os.replace(target, moved)
-                    except FileNotFoundError:
-                        continue
-                    if not os.path.samestat(moved.lstat(), staged[target][1]):
-                        original = moved
-                    if original is not None:
-                        try:
-                            # Install only if no writer has filled the destination since the move.
-                            _link_backup(original, target)
-                        except FileExistsError:
-                            pass
+                        _rebase_backups(target, staged[target][1], original, discard_backups)
+                    _restore_output(target, staged[target][1], original, discard_backups)
                 except OSError as restore_error:
                     rollback_errors.append(f"{target} (backup {original}): {restore_error}")
             if rollback_errors:
@@ -228,7 +205,41 @@ def atomic_write_texts(
             for target, original in backups.items():
                 # Bookkeeping can race with a destination being removed after commit.
                 with suppress(OSError):
-                    _rebase_backups(target, staged[target][1], original, committed=True)
+                    _rebase_backups(
+                        target, staged[target][1], original, discard_backups, committed=True
+                    )
+
+
+def _output_stat(path: Path) -> os.stat_result | None:
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
+def _restore_output(
+    target: Path, expected: os.stat_result, original: Path | None, cleanup: ExitStack
+) -> None:
+    current = _output_stat(target)
+    if current is None or not os.path.samestat(current, expected):
+        return
+    # Move the entry aside so we can verify the inode we actually removed.
+    descriptor, moved_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+    )
+    moved = Path(moved_name)
+    cleanup.callback(moved.unlink, missing_ok=True)
+    os.close(descriptor)
+    try:
+        os.replace(target, moved)
+    except FileNotFoundError:
+        return
+    if not os.path.samestat(moved.lstat(), expected):
+        original = moved
+    if original is not None:
+        # Install only if no writer has filled the destination since the move.
+        with suppress(FileExistsError):
+            _link_backup(original, target)
 
 
 @contextmanager
@@ -260,27 +271,30 @@ def _backup_output(
         cleanup.callback(_discard_backup, backup_dir)
         # Keep the staged inode reserved while other writers can back it up.
         os.link(staged, backup_dir / "staged")
-        if not snapshot:
-            return original
-        try:
-            current = target.lstat()
-        except FileNotFoundError:
-            return original
-        if stat.S_ISLNK(current.st_mode):
-            original.symlink_to(os.readlink(target), target_is_directory=target.is_dir())
-        else:
-            os.link(target, original)
-            # Use the inode we actually backed up if the destination changed during staging.
-            earlier = target.with_name(f"{_backup_prefix(target)}{original.lstat().st_ino}")
-            if (earlier / "failed").is_file():
-                original.unlink()
-                _link_backup(earlier / "original", original)
+        current = _output_stat(target) if snapshot else None
+        if current is not None:
+            if stat.S_ISLNK(current.st_mode):
+                original.symlink_to(os.readlink(target), target_is_directory=target.is_dir())
+            else:
+                os.link(target, original)
+                # Use the inode we actually backed up if the destination changed during staging.
+                earlier = target.with_name(f"{_backup_prefix(target)}{original.lstat().st_ino}")
+                if (earlier / "failed").is_file():
+                    original.unlink()
+                    _link_backup(earlier / "original", original)
+        # Consuming this name tells other writers the rename has happened, even if
+        # this writer has not yet returned from the install or published its commit.
+        staged.rename(backup_dir / "pending")
     return original
 
 
 def _discard_backup(directory: Path) -> None:
     with _lock_backups(directory.parent):
-        for name in ("original", "staged", "failed", "committed"):
+        recovery = directory / "recovery"
+        if recovery.is_dir():
+            (recovery / "original").unlink(missing_ok=True)
+            recovery.rmdir()
+        for name in ("original", "pending", "staged", "failed", "committed", "superseded"):
             (directory / name).unlink(missing_ok=True)
         directory.rmdir()
 
@@ -293,32 +307,81 @@ def _link_backup(original: Path, backup: Path) -> None:
             raise
 
 
+def _replace_backup(source: Path, backup: Path, replacement: Path) -> None:
+    try:
+        _link_backup(source, replacement)
+        if replacement.exists() or replacement.is_symlink():
+            os.replace(replacement, backup)
+        else:
+            backup.unlink(missing_ok=True)
+    finally:
+        replacement.unlink(missing_ok=True)
+
+
 def _rebase_backups(
-    target: Path, installed: os.stat_result, original: Path, *, committed: bool = False
+    target: Path,
+    installed: os.stat_result,
+    original: Path,
+    cleanup: ExitStack,
+    *,
+    committed: bool = False,
 ) -> None:
     """Update concurrent writers' rollback snapshots after commit or failure."""
     prefix = _backup_prefix(target)
+    directory = original.parent
+    replacement = directory / "replacement"
     with _lock_backups(target.parent):
+        current = _output_stat(target)
+        owns_target = current is not None and os.path.samestat(current, installed)
         if committed:
-            (original.parent / "committed").touch()
-            current = target.lstat()
-            if not os.path.samestat(current, installed):
-                owner = target.with_name(f"{prefix}{current.st_ino}")
-                # A pending writer can already have displaced this inode. Its rollback
-                # still needs the commit. A subsequent commit takes precedence.
-                if not (owner / "staged").is_file() or (owner / "committed").is_file():
+            (directory / "committed").touch()
+            if (directory / "superseded").is_file():
+                return
+            source = directory / "staged"
+            if not owns_target:
+                # A rollback can finish before this writer publishes. Recover only
+                # over the predecessor that rollback restored, or into its empty slot.
+                recovery = directory / "recovery"
+                if recovery.is_dir():
+                    saved = _output_stat(recovery / "original")
+                    if current is None:
+                        with suppress(FileExistsError):
+                            _link_backup(source, target)
+                    elif saved is not None and os.path.samestat(current, saved):
+                        _restore_output(target, saved, source, cleanup)
+                    current = _output_stat(target)
+                if current is None:
                     return
-            source = original.parent / "staged"
+                if not os.path.samestat(current, installed):
+                    owner = target.with_name(f"{prefix}{current.st_ino}")
+                    # An unfinished writer can still need this commit for rollback.
+                    if not (owner / "staged").is_file() or (owner / "committed").is_file():
+                        return
         else:
-            (original.parent / "failed").touch()
+            (directory / "failed").touch()
             source = original
         for entry in target.parent.glob(f"{escape(prefix)}*"):
-            if (
-                entry == original.parent
-                or not entry.name[len(prefix) :].isdigit()
-                or entry.is_symlink()
-            ):
+            if entry == directory or not entry.name[len(prefix) :].isdigit() or entry.is_symlink():
                 continue
+            if (
+                owns_target
+                and (entry / "staged").is_file()
+                and not any(
+                    (entry / name).exists()
+                    for name in ("pending", "failed", "committed", "superseded")
+                )
+            ):
+                # The other rename already happened. Recheck ownership before
+                # recording a later commit or a recoverable rollback.
+                with suppress(OSError):
+                    observed = _output_stat(target)
+                    if observed is not None and os.path.samestat(observed, installed):
+                        if committed:
+                            (entry / "superseded").touch()
+                        else:
+                            recovery = entry / "recovery"
+                            recovery.mkdir(exist_ok=True)
+                            _replace_backup(original, recovery / "original", replacement)
             backup = entry / "original"
             if not committed:
                 try:
@@ -327,18 +390,11 @@ def _rebase_backups(
                     continue
                 if not os.path.samestat(saved, installed):
                     continue
-            replacement = original.parent / "replacement"
             try:
-                _link_backup(source, replacement)
-                if replacement.exists() or replacement.is_symlink():
-                    os.replace(replacement, backup)
-                else:
-                    backup.unlink()
+                _replace_backup(source, backup, replacement)
             except OSError:
                 if not committed:
                     raise
-            finally:
-                replacement.unlink(missing_ok=True)
 
 
 def paths_same_file(left: str | Path, right: str | Path) -> bool:
