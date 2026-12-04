@@ -660,12 +660,20 @@ def _canonical_json(value: object, *, path: tuple[str | None, ...] = ()) -> str:
         and not isinstance(value, bool)
     ):
         return _canonical_decimal(value)
+    if key in ("ci_low", "ci_high") and path[:-1] in ((), ("pairwise",), ("slices", None)):
+        if isinstance(value, _RoundedNumber) and (value == 0.0 or math.isinf(value)):
+            return _canonical_decimal(value)
+        if isinstance(value, int):
+            try:
+                float(value)
+            except OverflowError:
+                return _canonical_decimal(value)
     if (
-        key in ("ci_low", "ci_high")
-        and path[:-1] in ((), ("pairwise",), ("slices", None))
-        and isinstance(value, _RoundedNumber)
-        and math.isinf(value)
+        isinstance(value, _RoundedNumber)
+        and value == 1.0
+        and path in (("alpha",), ("pairwise", "alpha"))
     ):
+        # Validation has already checked the exact value is below one.
         return _canonical_decimal(value)
     if isinstance(value, _RoundedNumber) and math.isfinite(value) and abs(value) >= 2**52:
         assert isinstance(value.exact, Decimal)

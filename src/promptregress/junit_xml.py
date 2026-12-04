@@ -297,6 +297,11 @@ def _backup_output(
                         link_target = os.readlink(target)
                     except FileNotFoundError:
                         continue
+                    except OSError as exc:
+                        if exc.errno != errno.EINVAL:
+                            raise
+                        # A writer replaced the symlink after lstat.
+                        continue
                     original.symlink_to(link_target, target_is_directory=target.is_dir())
                 break
             if snapshot:
@@ -537,8 +542,11 @@ def _rebase_backups(
                             _restore_output(target, saved, source, cleanup)
                     current = _output_stat(target)
                 if current is None:
-                    return
-                if not os.path.samestat(current, installed):
+                    # An in-flight rollback still needs this commit even when the
+                    # install-order guard prevents restoring into the empty slot.
+                    if _displaced_output(target) is None:
+                        return
+                elif not os.path.samestat(current, installed):
                     owner = target.with_name(f"{prefix}{current.st_ino}")
                     # An unfinished writer can still need this commit for rollback.
                     if not (owner / "staged").is_file() or (owner / "committed").is_file():
@@ -586,22 +594,21 @@ def _rebase_backups(
                                 )
                             else:
                                 (recovery / "previous").unlink(missing_ok=True)
-            backup = entry / "original"
             if not committed:
-                try:
-                    saved = backup.lstat()
-                except (FileNotFoundError, NotADirectoryError, PermissionError):
-                    continue
-                if not os.path.samestat(saved, installed):
-                    continue
-            try:
-                if committed and not owns_target:
-                    if _is_newer_install(_output_stat(backup), directory, prefix):
+                for backup in (entry / "original", entry / "detached-failure" / "original"):
+                    try:
+                        saved = backup.lstat()
+                    except (FileNotFoundError, NotADirectoryError, PermissionError):
                         continue
-                _replace_backup(source, backup, replacement)
-            except OSError:
-                if not committed:
-                    raise
+                    if os.path.samestat(saved, installed):
+                        _replace_backup(source, backup, replacement)
+            else:
+                backup = entry / "original"
+                with suppress(OSError):
+                    if owns_target or not _is_newer_install(
+                        _output_stat(backup), directory, prefix
+                    ):
+                        _replace_backup(source, backup, replacement)
 
 
 def paths_same_file(left: str | Path, right: str | Path) -> bool:
