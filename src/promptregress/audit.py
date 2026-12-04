@@ -57,7 +57,7 @@ import os
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from decimal import Decimal, InvalidOperation
+from decimal import MAX_EMAX, Decimal, InvalidOperation, localcontext
 from fractions import Fraction
 from hashlib import sha256
 from itertools import combinations
@@ -484,6 +484,7 @@ def _validate_summary_fields(path: Path, payload: dict[str, object]) -> None:
     """Check stored counts and bootstrap settings that contribute to the digest."""
     outcomes = ("wins", "losses", "ties")
     _validate_counts(payload, (*outcomes, "mcnemar_b", "mcnemar_c"), f"{path}: ")
+    _validate_ci_settings(payload, f"{path}: ")
     for side in ("baseline", "candidate"):
         run = payload.get(side)
         if isinstance(run, dict):
@@ -501,17 +502,7 @@ def _validate_summary_fields(path: Path, payload: dict[str, object]) -> None:
             seed = pairwise["seed"]
             if isinstance(seed, bool) or not isinstance(seed, int):
                 raise ValueError(f"{path}: pairwise.seed must be an integer")
-        if "alpha" in pairwise:
-            try:
-                alpha = float(pairwise["alpha"])
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise ValueError(f"{path}: pairwise.alpha must be in [0, 1)") from exc
-            if not 0 <= alpha < 1:
-                raise ValueError(f"{path}: pairwise.alpha must be in [0, 1)")
-        if "ci_method" in pairwise:
-            method = pairwise["ci_method"]
-            if not isinstance(method, str) or method not in _CI_METHODS:
-                raise ValueError(f"{path}: pairwise.ci_method must be 'percentile' or 'bca'")
+        _validate_ci_settings(pairwise, f"{path}: pairwise.")
     for section, keys in (
         ("slices", ("n", *outcomes)),
         ("judge_agreement", ("n_cases", "n_judges")),
@@ -522,6 +513,20 @@ def _validate_summary_fields(path: Path, payload: dict[str, object]) -> None:
         _validate_count_rows(
             clustering.get("clusters"), ("size",), f"{path}: failure_clustering.clusters"
         )
+
+
+def _validate_ci_settings(fields: dict[str, object], label: str) -> None:
+    if "alpha" in fields:
+        try:
+            alpha = float(fields["alpha"])
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{label}alpha must be in [0, 1)") from exc
+        if not 0 <= alpha < 1:
+            raise ValueError(f"{label}alpha must be in [0, 1)")
+    if "ci_method" in fields:
+        method = fields["ci_method"]
+        if not isinstance(method, str) or method not in _CI_METHODS:
+            raise ValueError(f"{label}ci_method must be 'percentile' or 'bca'")
 
 
 def _validate_count_rows(rows: object, keys: tuple[str, ...], label: str) -> None:
@@ -540,9 +545,9 @@ def _validate_counts(fields: dict[str, object], keys: tuple[str, ...], label: st
 
 
 class _RoundedNumber(float):
-    exact: Decimal
+    exact: Decimal | str
 
-    def __new__(cls, rounded: float, exact: Decimal) -> "_RoundedNumber":
+    def __new__(cls, rounded: float, exact: Decimal | str) -> "_RoundedNumber":
         value = super().__new__(cls, rounded)
         value.exact = exact
         return value
@@ -555,14 +560,38 @@ def _audit_float(token: str) -> float:
         try:
             exact = Decimal(token)
         except InvalidOperation:
-            return rounded  # An exponent outside Decimal's range can underflow to zero.
-        return _RoundedNumber(rounded, exact)
+            pass
+        else:
+            if exact.is_finite():
+                return _RoundedNumber(rounded, exact)
+        return _RoundedNumber(rounded, _canonical_extreme_decimal(token))
     return rounded
+
+
+def _canonical_extreme_decimal(token: str) -> str:
+    """Normalize an exponent too large to store in Decimal's exponent field."""
+    coefficient, _, exponent = token.lower().partition("e")
+    whole, _, fraction = coefficient.lstrip("-").partition(".")
+    digits = whole + fraction
+    significant = digits.lstrip("0")
+    if not significant:
+        return "0"
+    offset = len(whole) - (len(digits) - len(significant)) - 1
+    # Treat the exponent itself as an integer of arbitrary precision.
+    with localcontext() as context:
+        context.prec = max(len(exponent), len(str(offset))) + 1
+        context.Emax = MAX_EMAX
+        adjusted = Decimal(exponent) + offset
+    mantissa = (significant[0] + "." + significant[1:].rstrip("0")).rstrip(".")
+    sign = "-" if coefficient.startswith("-") else ""
+    return f"{sign}{mantissa}e{adjusted:f}"
 
 
 def _canonical_json(value: object, *, latency: bool = False) -> str:
     """Serialize sorted JSON with a common spelling for equivalent numbers."""
     if isinstance(value, _RoundedNumber) and (latency or abs(value) >= 2**52):
+        if isinstance(value.exact, str):
+            return value.exact
         if value.exact == value.exact.to_integral_value():
             return str(int(value.exact))
         coefficient, exponent = format(value.exact, "e").split("e")

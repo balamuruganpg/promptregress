@@ -267,6 +267,7 @@ def _backup_output(
     backup_dir = target.with_name(f"{_backup_prefix(target)}{info.st_ino}")
     original = backup_dir / "original"
     with _lock_backups(target.parent):
+        _observe_install(target)
         backup_dir.mkdir(mode=0o700)
         cleanup.callback(_discard_backup, backup_dir)
         # Keep the staged inode reserved while other writers can back it up.
@@ -284,6 +285,8 @@ def _backup_output(
                 previous = earlier / "staged"
                 if previous.is_file() and not (earlier / "pending").exists():
                     # Keep install order independent of the mutable rollback snapshot.
+                    if (earlier / "failed").is_file():
+                        previous = earlier / "predecessor"
                     _link_backup(previous, backup_dir / "predecessor")
                 if snapshot and (earlier / "failed").is_file():
                     original.unlink()
@@ -305,6 +308,7 @@ def _discard_backup(directory: Path) -> None:
             "pending",
             "staged",
             "predecessor",
+            "observed",
             "failed",
             "committed",
             "superseded",
@@ -349,6 +353,50 @@ def _is_newer_install(info: os.stat_result | None, directory: Path, prefix: str)
     return directory in _predecessor_backups(other, prefix)
 
 
+def _backup_directories(target: Path, prefix: str) -> Iterator[Path]:
+    for entry in target.parent.glob(f"{escape(prefix)}*"):
+        if entry.name[len(prefix) :].isdigit() and not entry.is_symlink() and entry.is_dir():
+            yield entry
+
+
+def _unpublished_install(directory: Path) -> bool:
+    return (directory / "staged").is_file() and not any(
+        (directory / name).exists() for name in ("pending", "failed", "committed", "superseded")
+    )
+
+
+def _observe_install(target: Path) -> None:
+    """Fill in the predecessor when a rename happened after staging."""
+    current = _output_stat(target)
+    if current is None:
+        return
+    prefix = _backup_prefix(target)
+    directory = target.with_name(f"{prefix}{current.st_ino}")
+    observed = directory / "observed"
+    if not _unpublished_install(directory) or observed.is_file():
+        return
+
+    # A consumed pending name proves that the other rename has run. The
+    # current owner comes after those installs unless it has been restored.
+    chains = {
+        entry: set(_predecessor_backups(entry, prefix))
+        for entry in _backup_directories(target, prefix)
+        if entry != directory and _unpublished_install(entry)
+    }
+    earlier = {entry for entry, chain in chains.items() if directory not in chain}
+    latest = earlier.difference(*(chains[entry] for entry in earlier))
+    owner = _output_stat(target)
+    if owner is None or not os.path.samestat(owner, current):
+        return
+    if len(latest) == 1:
+        (predecessor,) = latest
+        _replace_backup(
+            predecessor / "staged", directory / "predecessor", directory / "replacement"
+        )
+    # A subsequent rollback may put this inode back at the destination.
+    observed.touch()
+
+
 def _rebase_backups(
     target: Path,
     installed: os.stat_result,
@@ -362,6 +410,7 @@ def _rebase_backups(
     directory = original.parent
     replacement = directory / "replacement"
     with _lock_backups(target.parent):
+        _observe_install(target)
         current = _output_stat(target)
         owns_target = current is not None and os.path.samestat(current, installed)
         if committed:
@@ -393,19 +442,23 @@ def _rebase_backups(
                     if (earlier / "staged").is_file():
                         (earlier / "superseded").touch()
         else:
+            if owns_target:
+                predecessor = next(_predecessor_backups(directory, prefix), None)
+                if predecessor is not None and _unpublished_install(predecessor):
+                    # The predecessor may have installed after our snapshot.
+                    # Restore its inode so earlier writers cannot recover over it.
+                    _replace_backup(predecessor / "staged", original, replacement)
             (directory / "failed").touch()
             source = original
-        for entry in target.parent.glob(f"{escape(prefix)}*"):
-            if entry == directory or not entry.name[len(prefix) :].isdigit() or entry.is_symlink():
+        for entry in _backup_directories(target, prefix):
+            if entry == directory:
                 continue
-            if (
-                owns_target
-                and (entry / "staged").is_file()
-                and not any(
-                    (entry / name).exists()
-                    for name in ("pending", "failed", "committed", "superseded")
-                )
-            ):
+            if not committed:
+                previous = _output_stat(entry / "predecessor")
+                if previous is not None and os.path.samestat(previous, installed):
+                    # Keep the install chain intact when this backup is discarded.
+                    _replace_backup(directory / "predecessor", entry / "predecessor", replacement)
+            if owns_target and _unpublished_install(entry):
                 # The other rename already happened. Recheck ownership before
                 # recording a later commit or a recoverable rollback.
                 with suppress(OSError):
