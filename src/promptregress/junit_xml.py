@@ -235,6 +235,7 @@ def _restore_output(
     if current is None or not os.path.samestat(current, expected):
         return
     # Move the entry aside so we can verify the inode we actually removed.
+    managed = detached is not None
     if detached is None:
         descriptor, moved_name = tempfile.mkstemp(
             prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
@@ -246,7 +247,12 @@ def _restore_output(
         os.replace(target, detached)
     except FileNotFoundError:
         return
-    if not os.path.samestat(detached.lstat(), expected):
+    moved = detached.lstat()
+    if not os.path.samestat(moved, expected):
+        if managed:
+            with _lock_backups(target.parent), suppress(FileExistsError):
+                _link_backup(_detached_snapshot(target, detached, moved.st_ino), target)
+            return
         original = detached
     if original is not None:
         # Install only if no writer has filled the destination since the move.
@@ -281,33 +287,43 @@ def _backup_output(
     with _lock_backups(target.parent):
         _observe_install(target)
         backup_dir.mkdir(mode=0o700)
-        cleanup.callback(_discard_backup, backup_dir)
+        cleanup.callback(_discard_backup, target, backup_dir)
         # Keep the staged inode reserved while other writers can back it up.
         os.link(staged, backup_dir / "staged")
-        current = _output_stat(target)
-        if current is None:
-            if snapshot:
-                detached = _displaced_output(target)
-                if detached is not None:
-                    _link_backup(detached, original)
-        else:
+        while (current := _output_stat(target)) is not None:
             if stat.S_ISLNK(current.st_mode):
                 if snapshot:
-                    original.symlink_to(os.readlink(target), target_is_directory=target.is_dir())
-            else:
-                if snapshot:
+                    try:
+                        link_target = os.readlink(target)
+                    except FileNotFoundError:
+                        continue
+                    original.symlink_to(link_target, target_is_directory=target.is_dir())
+                break
+            if snapshot:
+                try:
                     os.link(target, original)
-                    current = original.lstat()
-                earlier = target.with_name(f"{_backup_prefix(target)}{current.st_ino}")
-                previous = earlier / "staged"
-                if previous.is_file() and not (earlier / "rename" / "pending").exists():
-                    # Keep install order independent of the mutable rollback snapshot.
-                    if (earlier / "failed").is_file():
-                        previous = earlier / "predecessor"
-                    _link_backup(previous, backup_dir / "predecessor")
-                if snapshot and (earlier / "failed").is_file():
-                    original.unlink()
-                    _link_backup(earlier / "original", original)
+                except FileNotFoundError:
+                    # Rollback can move the target between stat and link.
+                    if not backup_dir.is_dir():
+                        raise
+                    continue
+                current = original.lstat()
+            earlier = target.with_name(f"{_backup_prefix(target)}{current.st_ino}")
+            previous = earlier / "staged"
+            if previous.is_file() and not (earlier / "rename" / "pending").exists():
+                # Keep install order independent of the mutable rollback snapshot.
+                if (earlier / "failed").is_file():
+                    previous = earlier / "predecessor"
+                _link_backup(previous, backup_dir / "predecessor")
+            if snapshot and (earlier / "failed").is_file():
+                original.unlink()
+                _link_backup(earlier / "original", original)
+            break
+        else:
+            if snapshot:
+                displaced = _displaced_output(target)
+                if displaced is not None:
+                    _link_backup(displaced, original)
         # Keep the rename in its own directory so its mtime records when the
         # pending name was consumed, even before this writer can publish.
         rename = backup_dir / "rename"
@@ -316,8 +332,19 @@ def _backup_output(
     return original
 
 
-def _discard_backup(directory: Path) -> None:
+def _discard_backup(target: Path, directory: Path) -> None:
     with _lock_backups(directory.parent):
+        if (directory / "failed").is_file():
+            installed = (directory / "staged").lstat()
+            for entry in _backup_directories(target, _backup_prefix(target)):
+                if entry == directory:
+                    continue
+                moved = _output_stat(entry / "rename" / "detached")
+                if moved is not None and os.path.samestat(moved, installed):
+                    # The other rollback may outlive this writer's backup.
+                    failure = entry / "detached-failure"
+                    failure.mkdir(exist_ok=True)
+                    _link_backup(directory / "original", failure / "original")
         rename = directory / "rename"
         if rename.is_dir():
             (rename / "pending").unlink(missing_ok=True)
@@ -326,7 +353,12 @@ def _discard_backup(directory: Path) -> None:
         recovery = directory / "recovery"
         if recovery.is_dir():
             (recovery / "original").unlink(missing_ok=True)
+            (recovery / "previous").unlink(missing_ok=True)
             recovery.rmdir()
+        failure = directory / "detached-failure"
+        if failure.is_dir():
+            (failure / "original").unlink(missing_ok=True)
+            failure.rmdir()
         for name in (
             "original",
             "staged",
@@ -394,7 +426,14 @@ def _displaced_output(target: Path) -> Path | None:
     if not displaced:
         return None
     _, detached, inode = max(displaced)
-    owner = target.with_name(f"{prefix}{inode}")
+    return _detached_snapshot(target, detached, inode)
+
+
+def _detached_snapshot(target: Path, detached: Path, inode: int) -> Path:
+    failure = detached.parent.parent / "detached-failure"
+    if failure.is_dir():
+        return failure / "original"
+    owner = target.with_name(f"{_backup_prefix(target)}{inode}")
     # A failed writer's snapshot is the surviving output, whether it was
     # moved aside by its own rollback or by another writer's rollback.
     return owner / "original" if (owner / "failed").is_file() else detached
@@ -471,6 +510,7 @@ def _rebase_backups(
         _observe_install(target)
         current = _output_stat(target)
         owns_target = current is not None and os.path.samestat(current, installed)
+        predecessor = None
         if committed:
             (directory / "committed").touch()
             if (directory / "superseded").is_file():
@@ -482,11 +522,18 @@ def _rebase_backups(
                 recovery = directory / "recovery"
                 if recovery.is_dir():
                     saved = _output_stat(recovery / "original")
-                    if not _is_newer_install(saved, directory, prefix):
-                        if current is None:
+                    if current is None:
+                        if not _is_newer_install(saved, directory, prefix):
                             with suppress(FileExistsError):
                                 _link_backup(source, target)
-                        elif saved is not None and os.path.samestat(current, saved):
+                    else:
+                        if saved is None or not os.path.samestat(current, saved):
+                            saved = _output_stat(recovery / "previous")
+                        if (
+                            saved is not None
+                            and os.path.samestat(current, saved)
+                            and not _is_newer_install(saved, directory, prefix)
+                        ):
                             _restore_output(target, saved, source, cleanup)
                     current = _output_stat(target)
                 if current is None:
@@ -501,10 +548,11 @@ def _rebase_backups(
                         (earlier / "superseded").touch()
         else:
             if owns_target:
-                predecessor = next(_predecessor_backups(directory, prefix), None)
-                if predecessor is not None and _unpublished_install(predecessor):
+                previous_writer = next(_predecessor_backups(directory, prefix), None)
+                if previous_writer is not None and _unpublished_install(previous_writer):
                     # The predecessor may have installed after our snapshot.
                     # Restore its inode so earlier writers cannot recover over it.
+                    predecessor = previous_writer
                     _replace_backup(predecessor / "staged", original, replacement)
             (directory / "failed").touch()
             source = original
@@ -528,6 +576,16 @@ def _rebase_backups(
                             recovery = entry / "recovery"
                             recovery.mkdir(exist_ok=True)
                             _replace_backup(original, recovery / "original", replacement)
+                            # An older rollback can restore the predecessor's
+                            # snapshot while this rollback has left the slot empty.
+                            if predecessor is not None and entry in _predecessor_backups(
+                                predecessor, prefix
+                            ):
+                                _replace_backup(
+                                    predecessor / "original", recovery / "previous", replacement
+                                )
+                            else:
+                                (recovery / "previous").unlink(missing_ok=True)
             backup = entry / "original"
             if not committed:
                 try:

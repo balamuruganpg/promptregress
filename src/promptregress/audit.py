@@ -525,9 +525,16 @@ def _validate_ci_settings(fields: dict[str, object], label: str) -> None:
             alpha = float(alpha_value)
         except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"{label}alpha must be in [0, 1)") from exc
+        in_range = 0 <= alpha < 1
+        if alpha == 1:
+            if isinstance(alpha_value, _RoundedNumber):
+                exact = alpha_value.exact
+                in_range = isinstance(exact, Decimal) and exact < 1
+            elif isinstance(alpha_value, str):
+                in_range = Decimal(alpha_value) < 1
         # A string's significand gives its exact sign even if its exponent
         # is too large for Decimal to represent.
-        if not 0 <= alpha < 1 or (
+        if not in_range or (
             alpha == 0
             and (
                 (
@@ -643,9 +650,22 @@ def _decimal_order_key(value: int | _RoundedNumber) -> tuple[int, Decimal, Decim
     return 1, magnitude, mantissa
 
 
-def _canonical_json(value: object, *, latency: bool = False) -> str:
+def _canonical_json(value: object, *, path: tuple[str | None, ...] = ()) -> str:
     """Serialize sorted JSON with a common spelling for equivalent numbers."""
-    if latency and isinstance(value, (int, _RoundedNumber)) and not isinstance(value, bool):
+    key = path[-1] if path else None
+    if (
+        key is not None
+        and key.endswith("latency_ms")
+        and isinstance(value, (int, _RoundedNumber))
+        and not isinstance(value, bool)
+    ):
+        return _canonical_decimal(value)
+    if (
+        key in ("ci_low", "ci_high")
+        and path[:-1] in ((), ("pairwise",), ("slices", None))
+        and isinstance(value, _RoundedNumber)
+        and math.isinf(value)
+    ):
         return _canonical_decimal(value)
     if isinstance(value, _RoundedNumber) and math.isfinite(value) and abs(value) >= 2**52:
         assert isinstance(value.exact, Decimal)
@@ -656,13 +676,12 @@ def _canonical_json(value: object, *, latency: bool = False) -> str:
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     if isinstance(value, list):
-        return "[" + ",".join(_canonical_json(item) for item in value) + "]"
+        return "[" + ",".join(_canonical_json(item, path=(*path, None)) for item in value) + "]"
     if isinstance(value, dict):
         return (
             "{"
             + ",".join(
-                f"{json.dumps(key)}:"
-                + _canonical_json(value[key], latency=key.endswith("latency_ms"))
+                f"{json.dumps(key)}:" + _canonical_json(value[key], path=(*path, key))
                 for key in sorted(value)
             )
             + "}"
