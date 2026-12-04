@@ -383,15 +383,21 @@ def _backup_directories(target: Path, prefix: str) -> Iterator[Path]:
 
 
 def _displaced_output(target: Path) -> Path | None:
-    """Find a newer output still held by a rollback that emptied the slot."""
+    """Find the output to snapshot while a rollback has emptied the slot."""
     prefix = _backup_prefix(target)
     displaced = []
     for directory in _backup_directories(target, prefix):
         detached = directory / "rename" / "detached"
         info = _output_stat(detached)
-        if info is not None and info.st_ino != int(directory.name[len(prefix) :]):
-            displaced.append((detached.parent.stat().st_mtime_ns, detached))
-    return max(displaced)[1] if displaced else None
+        if info is not None:
+            displaced.append((detached.parent.stat().st_mtime_ns, detached, info.st_ino))
+    if not displaced:
+        return None
+    _, detached, inode = max(displaced)
+    owner = target.with_name(f"{prefix}{inode}")
+    # A failed writer's snapshot is the surviving output, whether it was
+    # moved aside by its own rollback or by another writer's rollback.
+    return owner / "original" if (owner / "failed").is_file() else detached
 
 
 def _unpublished_install(directory: Path) -> bool:

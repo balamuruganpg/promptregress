@@ -525,10 +525,20 @@ def _validate_ci_settings(fields: dict[str, object], label: str) -> None:
             alpha = float(alpha_value)
         except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"{label}alpha must be in [0, 1)") from exc
+        # A string's significand gives its exact sign even if its exponent
+        # is too large for Decimal to represent.
         if not 0 <= alpha < 1 or (
             alpha == 0
-            and isinstance(alpha_value, _RoundedNumber)
-            and _canonical_decimal(alpha_value).startswith("-")
+            and (
+                (
+                    isinstance(alpha_value, _RoundedNumber)
+                    and _canonical_decimal(alpha_value).startswith("-")
+                )
+                or (
+                    isinstance(alpha_value, str)
+                    and Decimal(alpha_value.lower().partition("e")[0]) < 0
+                )
+            )
         ):
             raise ValueError(f"{label}alpha must be in [0, 1)")
     if "ci_method" in fields:
@@ -542,9 +552,13 @@ def _validate_ci_endpoints(fields: dict[str, object], label: str) -> None:
     for key in ("ci_low", "ci_high"):
         if key in fields:
             value = fields[key]
-            if isinstance(value, bool) or not isinstance(value, (int, _RoundedNumber)):
+            if isinstance(value, (int, _RoundedNumber)) and not isinstance(value, bool):
+                bounds.append(_decimal_order_key(value))
+            elif isinstance(value, float) and math.isinf(value):
+                # Bare signed infinities sort beyond every exact finite JSON number.
+                bounds.append((-1 if value < 0 else 1, Decimal(value), Decimal(0)))
+            else:
                 raise ValueError(f"{label}{key} must be a number")
-            bounds.append(_decimal_order_key(value))
     if len(bounds) == 2 and bounds[0] > bounds[1]:
         raise ValueError(f"{label}ci_low must be <= ci_high")
 
