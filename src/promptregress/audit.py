@@ -517,8 +517,11 @@ def _validate_summary_fields(path: Path, payload: dict[str, object]) -> None:
 
 def _validate_ci_settings(fields: dict[str, object], label: str) -> None:
     if "alpha" in fields:
+        alpha_value = fields["alpha"]
+        if isinstance(alpha_value, bool) or not isinstance(alpha_value, (int, float, str)):
+            raise ValueError(f"{label}alpha must be in [0, 1)")
         try:
-            alpha = float(fields["alpha"])
+            alpha = float(alpha_value)
         except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"{label}alpha must be in [0, 1)") from exc
         if not 0 <= alpha < 1:
