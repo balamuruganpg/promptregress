@@ -184,9 +184,12 @@ def atomic_write_texts(
         try:
             for target, (tmp_path, _) in staged.items():
                 original = backups.get(target)
-                source = tmp_path if original is None else original.with_name("pending")
+                source = tmp_path if original is None else original.parent / "rename" / "pending"
                 os.replace(source, target)
                 installed.append(target)
+                if original is not None:
+                    with suppress(OSError), _lock_backups(target.parent):
+                        _observe_install(target)
         except BaseException as exc:
             rollback_errors = []
             for target in reversed(installed):
@@ -194,7 +197,10 @@ def atomic_write_texts(
                 try:
                     if original is not None:
                         _rebase_backups(target, staged[target][1], original, discard_backups)
-                    _restore_output(target, staged[target][1], original, discard_backups)
+                    detached = None if original is None else original.parent / "rename" / "detached"
+                    _restore_output(
+                        target, staged[target][1], original, discard_backups, detached=detached
+                    )
                 except OSError as restore_error:
                     rollback_errors.append(f"{target} (backup {original}): {restore_error}")
             if rollback_errors:
@@ -218,24 +224,30 @@ def _output_stat(path: Path) -> os.stat_result | None:
 
 
 def _restore_output(
-    target: Path, expected: os.stat_result, original: Path | None, cleanup: ExitStack
+    target: Path,
+    expected: os.stat_result,
+    original: Path | None,
+    cleanup: ExitStack,
+    *,
+    detached: Path | None = None,
 ) -> None:
     current = _output_stat(target)
     if current is None or not os.path.samestat(current, expected):
         return
     # Move the entry aside so we can verify the inode we actually removed.
-    descriptor, moved_name = tempfile.mkstemp(
-        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
-    )
-    moved = Path(moved_name)
-    cleanup.callback(moved.unlink, missing_ok=True)
-    os.close(descriptor)
+    if detached is None:
+        descriptor, moved_name = tempfile.mkstemp(
+            prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+        )
+        detached = Path(moved_name)
+        cleanup.callback(detached.unlink, missing_ok=True)
+        os.close(descriptor)
     try:
-        os.replace(target, moved)
+        os.replace(target, detached)
     except FileNotFoundError:
         return
-    if not os.path.samestat(moved.lstat(), expected):
-        original = moved
+    if not os.path.samestat(detached.lstat(), expected):
+        original = detached
     if original is not None:
         # Install only if no writer has filled the destination since the move.
         with suppress(FileExistsError):
@@ -273,7 +285,12 @@ def _backup_output(
         # Keep the staged inode reserved while other writers can back it up.
         os.link(staged, backup_dir / "staged")
         current = _output_stat(target)
-        if current is not None:
+        if current is None:
+            if snapshot:
+                detached = _displaced_output(target)
+                if detached is not None:
+                    _link_backup(detached, original)
+        else:
             if stat.S_ISLNK(current.st_mode):
                 if snapshot:
                     original.symlink_to(os.readlink(target), target_is_directory=target.is_dir())
@@ -283,7 +300,7 @@ def _backup_output(
                     current = original.lstat()
                 earlier = target.with_name(f"{_backup_prefix(target)}{current.st_ino}")
                 previous = earlier / "staged"
-                if previous.is_file() and not (earlier / "pending").exists():
+                if previous.is_file() and not (earlier / "rename" / "pending").exists():
                     # Keep install order independent of the mutable rollback snapshot.
                     if (earlier / "failed").is_file():
                         previous = earlier / "predecessor"
@@ -291,21 +308,27 @@ def _backup_output(
                 if snapshot and (earlier / "failed").is_file():
                     original.unlink()
                     _link_backup(earlier / "original", original)
-        # Consuming this name tells other writers the rename has happened, even if
-        # this writer has not yet returned from the install or published its commit.
-        staged.rename(backup_dir / "pending")
+        # Keep the rename in its own directory so its mtime records when the
+        # pending name was consumed, even before this writer can publish.
+        rename = backup_dir / "rename"
+        rename.mkdir()
+        staged.rename(rename / "pending")
     return original
 
 
 def _discard_backup(directory: Path) -> None:
     with _lock_backups(directory.parent):
+        rename = directory / "rename"
+        if rename.is_dir():
+            (rename / "pending").unlink(missing_ok=True)
+            (rename / "detached").unlink(missing_ok=True)
+            rename.rmdir()
         recovery = directory / "recovery"
         if recovery.is_dir():
             (recovery / "original").unlink(missing_ok=True)
             recovery.rmdir()
         for name in (
             "original",
-            "pending",
             "staged",
             "predecessor",
             "observed",
@@ -359,9 +382,22 @@ def _backup_directories(target: Path, prefix: str) -> Iterator[Path]:
             yield entry
 
 
+def _displaced_output(target: Path) -> Path | None:
+    """Find a newer output still held by a rollback that emptied the slot."""
+    prefix = _backup_prefix(target)
+    displaced = []
+    for directory in _backup_directories(target, prefix):
+        detached = directory / "rename" / "detached"
+        info = _output_stat(detached)
+        if info is not None and info.st_ino != int(directory.name[len(prefix) :]):
+            displaced.append((detached.parent.stat().st_mtime_ns, detached))
+    return max(displaced)[1] if displaced else None
+
+
 def _unpublished_install(directory: Path) -> bool:
     return (directory / "staged").is_file() and not any(
-        (directory / name).exists() for name in ("pending", "failed", "committed", "superseded")
+        (directory / name).exists()
+        for name in ("rename/pending", "failed", "committed", "superseded")
     )
 
 
@@ -388,6 +424,22 @@ def _observe_install(target: Path) -> None:
     owner = _output_stat(target)
     if owner is None or not os.path.samestat(owner, current):
         return
+    if len(latest) > 1:
+        # Several renames can finish before any writer observes the destination.
+        # Recover the missing links from their rename directories.
+        order = sorted(((entry / "rename").stat().st_mtime_ns, entry) for entry in earlier)
+        if len({stamp for stamp, _ in order}) == len(order):
+            positions = {entry: index for index, (_, entry) in enumerate(order)}
+            if all(
+                positions[previous] < index
+                for index, (_, entry) in enumerate(order)
+                for previous in chains[entry] & earlier
+            ):
+                for (_, predecessor), (_, successor) in zip(order, order[1:]):
+                    _replace_backup(
+                        predecessor / "staged", successor / "predecessor", directory / "replacement"
+                    )
+                latest = {order[-1][1]}
     if len(latest) == 1:
         (predecessor,) = latest
         _replace_backup(

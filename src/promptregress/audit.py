@@ -481,10 +481,11 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
 
 
 def _validate_summary_fields(path: Path, payload: dict[str, object]) -> None:
-    """Check stored counts and bootstrap settings that contribute to the digest."""
+    """Check stored counts and intervals that contribute to the digest."""
     outcomes = ("wins", "losses", "ties")
     _validate_counts(payload, (*outcomes, "mcnemar_b", "mcnemar_c"), f"{path}: ")
     _validate_ci_settings(payload, f"{path}: ")
+    _validate_ci_endpoints(payload, f"{path}: ")
     for side in ("baseline", "candidate"):
         run = payload.get(side)
         if isinstance(run, dict):
@@ -503,11 +504,11 @@ def _validate_summary_fields(path: Path, payload: dict[str, object]) -> None:
             if isinstance(seed, bool) or not isinstance(seed, int):
                 raise ValueError(f"{path}: pairwise.seed must be an integer")
         _validate_ci_settings(pairwise, f"{path}: pairwise.")
-    for section, keys in (
-        ("slices", ("n", *outcomes)),
-        ("judge_agreement", ("n_cases", "n_judges")),
-    ):
-        _validate_count_rows(payload.get(section), keys, f"{path}: {section}")
+        _validate_ci_endpoints(pairwise, f"{path}: pairwise.")
+    _validate_count_rows(payload.get("slices"), ("n", *outcomes), f"{path}: slices", intervals=True)
+    _validate_count_rows(
+        payload.get("judge_agreement"), ("n_cases", "n_judges"), f"{path}: judge_agreement"
+    )
     clustering = payload.get("failure_clustering")
     if isinstance(clustering, dict):
         _validate_count_rows(
@@ -524,7 +525,11 @@ def _validate_ci_settings(fields: dict[str, object], label: str) -> None:
             alpha = float(alpha_value)
         except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"{label}alpha must be in [0, 1)") from exc
-        if not 0 <= alpha < 1:
+        if not 0 <= alpha < 1 or (
+            alpha == 0
+            and isinstance(alpha_value, _RoundedNumber)
+            and _canonical_decimal(alpha_value).startswith("-")
+        ):
             raise ValueError(f"{label}alpha must be in [0, 1)")
     if "ci_method" in fields:
         method = fields["ci_method"]
@@ -532,11 +537,28 @@ def _validate_ci_settings(fields: dict[str, object], label: str) -> None:
             raise ValueError(f"{label}ci_method must be 'percentile' or 'bca'")
 
 
-def _validate_count_rows(rows: object, keys: tuple[str, ...], label: str) -> None:
+def _validate_ci_endpoints(fields: dict[str, object], label: str) -> None:
+    bounds = []
+    for key in ("ci_low", "ci_high"):
+        if key in fields:
+            value = fields[key]
+            if isinstance(value, bool) or not isinstance(value, (int, _RoundedNumber)):
+                raise ValueError(f"{label}{key} must be a number")
+            bounds.append(_decimal_order_key(value))
+    if len(bounds) == 2 and bounds[0] > bounds[1]:
+        raise ValueError(f"{label}ci_low must be <= ci_high")
+
+
+def _validate_count_rows(
+    rows: object, keys: tuple[str, ...], label: str, *, intervals: bool = False
+) -> None:
     if isinstance(rows, list):
         for index, row in enumerate(rows):
             if isinstance(row, dict):
-                _validate_counts(row, keys, f"{label}[{index}].")
+                row_label = f"{label}[{index}]."
+                _validate_counts(row, keys, row_label)
+                if intervals:
+                    _validate_ci_endpoints(row, row_label)
 
 
 def _validate_counts(fields: dict[str, object], keys: tuple[str, ...], label: str) -> None:
@@ -557,18 +579,13 @@ class _RoundedNumber(float):
 
 
 def _audit_float(token: str) -> float:
-    """Keep the exact decimal available for latency digests."""
+    """Keep the exact JSON number alongside its binary64 conversion."""
     rounded = float(token)
-    if math.isfinite(rounded):
-        try:
-            exact = Decimal(token)
-        except InvalidOperation:
-            pass
-        else:
-            if exact.is_finite():
-                return _RoundedNumber(rounded, exact)
+    try:
+        exact = Decimal(token)
+    except InvalidOperation:
         return _RoundedNumber(rounded, _canonical_extreme_decimal(token))
-    return rounded
+    return _RoundedNumber(rounded, exact)
 
 
 def _canonical_extreme_decimal(token: str) -> str:
@@ -590,11 +607,34 @@ def _canonical_extreme_decimal(token: str) -> str:
     return f"{sign}{mantissa}e{adjusted:f}"
 
 
+def _canonical_decimal(value: int | _RoundedNumber) -> str:
+    exact = value.exact if isinstance(value, _RoundedNumber) else Decimal(value)
+    if isinstance(exact, str):
+        return exact
+    if exact.is_zero():
+        return "0"
+    coefficient, exponent = format(exact, "e").split("e")
+    return f"{coefficient.rstrip('0').rstrip('.')}e{int(exponent)}"
+
+
+def _decimal_order_key(value: int | _RoundedNumber) -> tuple[int, Decimal, Decimal]:
+    """Order exact endpoints even when they round to the same binary64 value."""
+    coefficient, _, exponent = _canonical_decimal(value).partition("e")
+    mantissa = Decimal(coefficient)
+    if not mantissa:
+        return 0, Decimal(0), mantissa
+    magnitude = Decimal(exponent)
+    if mantissa.is_signed():
+        return -1, magnitude.copy_negate(), mantissa
+    return 1, magnitude, mantissa
+
+
 def _canonical_json(value: object, *, latency: bool = False) -> str:
     """Serialize sorted JSON with a common spelling for equivalent numbers."""
-    if isinstance(value, _RoundedNumber) and (latency or abs(value) >= 2**52):
-        if isinstance(value.exact, str):
-            return value.exact
+    if latency and isinstance(value, (int, _RoundedNumber)) and not isinstance(value, bool):
+        return _canonical_decimal(value)
+    if isinstance(value, _RoundedNumber) and math.isfinite(value) and abs(value) >= 2**52:
+        assert isinstance(value.exact, Decimal)
         if value.exact == value.exact.to_integral_value():
             return str(int(value.exact))
         coefficient, exponent = format(value.exact, "e").split("e")
