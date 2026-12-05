@@ -290,17 +290,20 @@ def _backup_output(
         cleanup.callback(_discard_backup, target, backup_dir)
         # Keep the staged inode reserved while other writers can back it up.
         os.link(staged, backup_dir / "staged")
+        retried_symlink = False
         while (current := _output_stat(target)) is not None:
             if stat.S_ISLNK(current.st_mode):
                 if snapshot:
                     try:
                         link_target = os.readlink(target)
                     except FileNotFoundError:
+                        retried_symlink = True
                         continue
                     except OSError as exc:
                         if exc.errno != errno.EINVAL:
                             raise
                         # A writer replaced the symlink after lstat.
+                        retried_symlink = True
                         continue
                     original.symlink_to(link_target, target_is_directory=target.is_dir())
                 break
@@ -313,6 +316,8 @@ def _backup_output(
                         raise
                     continue
                 current = original.lstat()
+                if retried_symlink and stat.S_ISREG(current.st_mode):
+                    staged.chmod(stat.S_IMODE(current.st_mode))
             earlier = target.with_name(f"{_backup_prefix(target)}{current.st_ino}")
             previous = earlier / "staged"
             if previous.is_file() and not (earlier / "rename" / "pending").exists():
@@ -603,12 +608,13 @@ def _rebase_backups(
                     if os.path.samestat(saved, installed):
                         _replace_backup(source, backup, replacement)
             else:
-                backup = entry / "original"
-                with suppress(OSError):
-                    if owns_target or not _is_newer_install(
-                        _output_stat(backup), directory, prefix
-                    ):
-                        _replace_backup(source, backup, replacement)
+                for backup in (entry / "original", entry / "detached-failure" / "original"):
+                    with suppress(OSError):
+                        if backup.parent.is_dir() and (
+                            owns_target
+                            or not _is_newer_install(_output_stat(backup), directory, prefix)
+                        ):
+                            _replace_backup(source, backup, replacement)
 
 
 def paths_same_file(left: str | Path, right: str | Path) -> bool:
