@@ -62,7 +62,6 @@ from fractions import Fraction
 from hashlib import sha256
 from itertools import combinations
 from pathlib import Path
-from sys import float_info
 from typing import Literal
 
 from promptregress.irt import fit_runs
@@ -661,22 +660,11 @@ def _canonical_json(value: object, *, path: tuple[str | None, ...] = ()) -> str:
         and not isinstance(value, bool)
     ):
         return _canonical_decimal(value)
-    if key in ("ci_low", "ci_high") and path[:-1] in ((), ("pairwise",), ("slices", None)):
-        if isinstance(value, _RoundedNumber) and (
-            abs(value) <= float_info.min or math.isinf(value)
+    if isinstance(value, (int, _RoundedNumber)) and not isinstance(value, bool):
+        if path in (("alpha",), ("pairwise", "alpha")) or (
+            key in ("ci_low", "ci_high") and path[:-1] in ((), ("pairwise",), ("slices", None))
         ):
             return _canonical_decimal(value)
-        if isinstance(value, int):
-            try:
-                float(value)
-            except OverflowError:
-                return _canonical_decimal(value)
-    if (
-        path in (("alpha",), ("pairwise", "alpha"))
-        and isinstance(value, _RoundedNumber)
-        and (value <= math.ulp(0.0) or value >= 1.0 - math.ulp(1.0))
-    ):
-        return _canonical_decimal(value)
     if isinstance(value, _RoundedNumber) and math.isfinite(value) and abs(value) >= 2**52:
         assert isinstance(value.exact, Decimal)
         if value.exact == value.exact.to_integral_value():
