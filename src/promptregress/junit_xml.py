@@ -174,7 +174,12 @@ def atomic_write_texts(
                 staged[target] = (tmp_path, os.fstat(handle.fileno()))
             try:
                 backups[target] = _backup_output(
-                    target, tmp_path, staged[target][1], discard_backups, snapshot=can_rollback
+                    target,
+                    tmp_path,
+                    staged[target][1],
+                    discard_backups,
+                    snapshot=can_rollback,
+                    copy_replacement_mode=stat.S_ISLNK(mode),
                 )
             except OSError:
                 # Single-output writers can still install on filesystems without hard links.
@@ -251,7 +256,11 @@ def _restore_output(
     if not os.path.samestat(moved, expected):
         if managed:
             with _lock_backups(target.parent), suppress(FileExistsError):
-                _link_backup(_detached_snapshot(target, detached, moved.st_ino), target)
+                saved = _detached_snapshot(target, detached, moved.st_ino)
+                _link_backup(saved, target)
+                if saved == detached.parent.parent / "detached-failure" / "original":
+                    with suppress(OSError):
+                        _record_retained_recovery(target, saved)
             return
         original = detached
     if original is not None:
@@ -280,7 +289,13 @@ def _backup_prefix(target: Path) -> str:
 
 
 def _backup_output(
-    target: Path, staged: Path, info: os.stat_result, cleanup: ExitStack, *, snapshot: bool
+    target: Path,
+    staged: Path,
+    info: os.stat_result,
+    cleanup: ExitStack,
+    *,
+    snapshot: bool,
+    copy_replacement_mode: bool,
 ) -> Path:
     backup_dir = target.with_name(f"{_backup_prefix(target)}{info.st_ino}")
     original = backup_dir / "original"
@@ -290,20 +305,19 @@ def _backup_output(
         cleanup.callback(_discard_backup, target, backup_dir)
         # Keep the staged inode reserved while other writers can back it up.
         os.link(staged, backup_dir / "staged")
-        retried_symlink = False
         while (current := _output_stat(target)) is not None:
             if stat.S_ISLNK(current.st_mode):
                 if snapshot:
                     try:
                         link_target = os.readlink(target)
                     except FileNotFoundError:
-                        retried_symlink = True
+                        copy_replacement_mode = True
                         continue
                     except OSError as exc:
                         if exc.errno != errno.EINVAL:
                             raise
                         # A writer replaced the symlink after lstat.
-                        retried_symlink = True
+                        copy_replacement_mode = True
                         continue
                     original.symlink_to(link_target, target_is_directory=target.is_dir())
                 break
@@ -316,8 +330,8 @@ def _backup_output(
                         raise
                     continue
                 current = original.lstat()
-                if retried_symlink and stat.S_ISREG(current.st_mode):
-                    staged.chmod(stat.S_IMODE(current.st_mode))
+            if copy_replacement_mode and stat.S_ISREG(current.st_mode):
+                staged.chmod(stat.S_IMODE(current.st_mode))
             earlier = target.with_name(f"{_backup_prefix(target)}{current.st_ino}")
             previous = earlier / "staged"
             if previous.is_file() and not (earlier / "rename" / "pending").exists():
@@ -377,6 +391,7 @@ def _discard_backup(target: Path, directory: Path) -> None:
             "failed",
             "committed",
             "superseded",
+            "retained-recovery",
         ):
             (directory / name).unlink(missing_ok=True)
         directory.rmdir()
@@ -456,6 +471,23 @@ def _unpublished_install(directory: Path) -> bool:
     )
 
 
+def _record_retained_recovery(target: Path, snapshot: Path) -> None:
+    """Remember a restored snapshot for unpublished installs held by other rollbacks."""
+    saved = _output_stat(snapshot)
+    if saved is None:
+        return
+    prefix = _backup_prefix(target)
+    for directory in _backup_directories(target, prefix):
+        detached = _output_stat(directory / "rename" / "detached")
+        if detached is None:
+            continue
+        owner = target.with_name(f"{prefix}{detached.st_ino}")
+        if _unpublished_install(owner):
+            original = _output_stat(owner / "original")
+            if original is not None and os.path.samestat(original, saved):
+                _replace_backup(snapshot, owner / "retained-recovery", owner / "replacement")
+
+
 def _observe_install(target: Path) -> None:
     """Fill in the predecessor when a rename happened after staging."""
     current = _output_stat(target)
@@ -528,23 +560,24 @@ def _rebase_backups(
             source = directory / "staged"
             if not owns_target:
                 # A rollback can finish before this writer publishes. Recover only
-                # over the predecessor that rollback restored, or into its empty slot.
+                # over a snapshot that rollback restored, or into its empty slot.
                 recovery = directory / "recovery"
-                if recovery.is_dir():
-                    saved = _output_stat(recovery / "original")
+                retained = directory / "retained-recovery"
+                if recovery.is_dir() or (
+                    current is not None and _output_stat(retained) is not None
+                ):
                     if current is None:
+                        saved = _output_stat(recovery / "original")
                         if not _is_newer_install(saved, directory, prefix):
                             with suppress(FileExistsError):
                                 _link_backup(source, target)
                     else:
-                        if saved is None or not os.path.samestat(current, saved):
-                            saved = _output_stat(recovery / "previous")
-                        if (
-                            saved is not None
-                            and os.path.samestat(current, saved)
-                            and not _is_newer_install(saved, directory, prefix)
-                        ):
-                            _restore_output(target, saved, source, cleanup)
+                        for path in (recovery / "original", recovery / "previous", retained):
+                            saved = _output_stat(path)
+                            if saved is not None and os.path.samestat(current, saved):
+                                if not _is_newer_install(saved, directory, prefix):
+                                    _restore_output(target, saved, source, cleanup)
+                                break
                     current = _output_stat(target)
                 if current is None:
                     # An in-flight rollback still needs this commit even when the

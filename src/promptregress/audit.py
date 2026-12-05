@@ -662,7 +662,9 @@ def _canonical_json(value: object, *, path: tuple[str | None, ...] = ()) -> str:
     ):
         return _canonical_decimal(value)
     if key in ("ci_low", "ci_high") and path[:-1] in ((), ("pairwise",), ("slices", None)):
-        if isinstance(value, _RoundedNumber) and (abs(value) < float_info.min or math.isinf(value)):
+        if isinstance(value, _RoundedNumber) and (
+            abs(value) <= float_info.min or math.isinf(value)
+        ):
             return _canonical_decimal(value)
         if isinstance(value, int):
             try:
@@ -672,7 +674,7 @@ def _canonical_json(value: object, *, path: tuple[str | None, ...] = ()) -> str:
     if (
         path in (("alpha",), ("pairwise", "alpha"))
         and isinstance(value, _RoundedNumber)
-        and value in (0.0, math.nextafter(1.0, 0.0), 1.0)
+        and (value <= math.ulp(0.0) or value >= 1.0 - math.ulp(1.0))
     ):
         return _canonical_decimal(value)
     if isinstance(value, _RoundedNumber) and math.isfinite(value) and abs(value) >= 2**52:
