@@ -188,13 +188,14 @@ def atomic_write_texts(
                     raise
         installed: list[Path] = []
         try:
-            for target, (tmp_path, _, copy_replacement_mode) in staged.items():
+            for target, (tmp_path, info, copy_replacement_mode) in staged.items():
                 original = backups.get(target)
                 source = tmp_path if original is None else original.parent / "rename" / "pending"
                 current = _output_stat(target) if copy_replacement_mode else None
                 _install_staged_output(
                     source,
                     target,
+                    staged_mode=info.st_mode,
                     copy_replacement_mode=copy_replacement_mode,
                     observed=current,
                 )
@@ -240,21 +241,24 @@ def _install_staged_output(
     source: Path,
     target: Path,
     *,
+    staged_mode: int,
     copy_replacement_mode: bool,
     observed: os.stat_result | None,
 ) -> None:
     """Install through ``os.replace``, preserving a recently replaced mode.
 
     For symlink destinations, inspect the entry immediately before the rename
-    and copy a raced-in regular file's mode onto the staged inode. A writer can
+    and copy a raced-in regular file's mode onto the staged inode. A non-regular
+    entry restores the staged mode from before backup staging. A writer can
     still replace the entry in the tiny interval inside the OS rename call; the
     displaced entry is no longer available to inspect after ``os.replace``.
     """
     if copy_replacement_mode:
         current = _output_stat(target)
-        if current is not None and stat.S_ISREG(current.st_mode):
-            source.chmod(stat.S_IMODE(current.st_mode))
-        elif current is None and observed is not None and stat.S_ISREG(observed.st_mode):
+        if current is not None:
+            mode = current.st_mode if stat.S_ISREG(current.st_mode) else staged_mode
+            source.chmod(stat.S_IMODE(mode))
+        elif observed is not None and stat.S_ISREG(observed.st_mode):
             # Preserve the last known regular-file mode if another writer
             # removed the target between the outer stat and this install.
             source.chmod(stat.S_IMODE(observed.st_mode))

@@ -82,6 +82,7 @@ def test_install_preserves_mode_when_symlink_changes_after_final_stat(
             source: str | Path,
             destination: str | Path,
             *,
+            staged_mode: int,
             copy_replacement_mode: bool,
             observed: os.stat_result | None,
         ) -> None:
@@ -90,6 +91,7 @@ def test_install_preserves_mode_when_symlink_changes_after_final_stat(
             install(
                 source,
                 destination,
+                staged_mode=staged_mode,
                 copy_replacement_mode=copy_replacement_mode,
                 observed=observed,
             )
