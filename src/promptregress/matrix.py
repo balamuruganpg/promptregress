@@ -100,6 +100,8 @@ def load_matrix(path: str | Path) -> list[MatrixConfig]:
         raise MatrixError(f"Matrix file {matrix_path} is not valid UTF-8: {exc}") from exc
     try:
         loaded = loads_strict_yaml(text)
+    except RecursionError as exc:
+        raise MatrixError(f"{matrix_path}: invalid YAML: document is too deeply nested") from exc
     except yaml.YAMLError as exc:
         raise MatrixError(f"Matrix file is not valid YAML: {exc}") from exc
     raw_items = _raw_items(loaded, matrix_path)

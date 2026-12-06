@@ -1947,7 +1947,9 @@ def _cmd_changepoint(args: argparse.Namespace) -> int:
 
 def _cmd_trend(args: argparse.Namespace) -> int:
     _guard_outputs([("--out", args.out)], [("the history file", _history_file(args))])
-    records, notes = load_history(None if args.file is None else str(args.file))
+    records, notes = load_history(
+        None if args.file is None else str(args.file), warn_on_infinite_scores=True
+    )
     for note in notes:
         print(f"warning: {note}", file=sys.stderr)
     suite = str(args.suite)

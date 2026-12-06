@@ -2,10 +2,14 @@
 
 import math
 from dataclasses import dataclass, field
+from statistics import mean
 from typing import Any, Literal
 
 Outcome = Literal["win", "loss", "tie"]
 PairwiseSide = Literal["baseline", "candidate", "tie"]
+
+DEFAULT_BOOTSTRAP_RESAMPLES = 2000
+DEFAULT_BOOTSTRAP_SEED = 13
 
 
 @dataclass(frozen=True)
@@ -174,7 +178,11 @@ class RunResult:
     def mean_score(self) -> float:
         if not self.results:
             return 0.0
-        return sum(result.score for result in self.results) / len(self.results)
+        average = sum(result.score for result in self.results) / len(self.results)
+        if math.isfinite(average):
+            return average
+        # The exact sum used by statistics.mean can exceed a float before division.
+        return mean(result.score for result in self.results)
 
     @property
     def pass_rate(self) -> float:
@@ -431,6 +439,8 @@ class Comparison:
     pairwise: PairwiseSummary | None = None
     drift: DriftSummary | None = None
     judge_agreement: tuple[JudgeAgreement, ...] = ()
+    n_boot: int = DEFAULT_BOOTSTRAP_RESAMPLES
+    seed: int = DEFAULT_BOOTSTRAP_SEED
 
 
 def _linear_percentile(values: list[float], pct: float) -> float:

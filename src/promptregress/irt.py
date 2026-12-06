@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from promptregress.gate import _column_places, _fmt_at
-from promptregress.loading import strip_utf8_bom_text
+from promptregress.loading import loads_strict_json, strip_utf8_bom_text
 from promptregress.models import CaseResult, CostEstimate, RunResult
 
 _A_MIN = 0.05
@@ -124,9 +124,13 @@ def load_run_report(path: str | Path) -> RunResult:
     except UnicodeError as exc:
         raise ValueError(f"{target}: not valid UTF-8: {exc}") from exc
     try:
-        payload = json.loads(text)
+        payload = loads_strict_json(text)
     except json.JSONDecodeError as exc:
         raise ValueError(f"{target}: invalid JSON: {exc.msg}") from exc
+    except RecursionError as exc:
+        raise ValueError(f"{target}: invalid JSON: document is too deeply nested") from exc
+    except ValueError as exc:
+        raise ValueError(f"{target}: invalid JSON: {exc}") from exc
     if not isinstance(payload, dict):
         raise ValueError(f"{target}: run report must be a JSON object")
     return run_from_dict(payload, label=str(target))
@@ -178,9 +182,10 @@ def response_matrix(
     """Align runs into ``matrix[model][case]``.
 
     Case order follows the first run. Every run must contain exactly that
-    set of case ids. Model names are ``config_name``; a repeated name gets
-    a ``#2`` suffix. ``response`` is ``score`` (the graded score) or
-    ``passed`` (1 or 0). Values outside ``[0, 1]`` are clipped and noted.
+    set of case ids. Model names are ``config_name``. Repeated names receive
+    numbered suffixes that skip literal names. ``response`` is ``score`` (the
+    graded score) or ``passed`` (1 or 0). Values outside ``[0, 1]`` are clipped
+    and noted.
     """
     if response not in {"score", "passed"}:
         raise ValueError("response must be 'score' or 'passed'")
@@ -195,7 +200,8 @@ def response_matrix(
     notes: list[str] = []
     matrix: list[list[float]] = []
     names: list[str] = []
-    seen: dict[str, int] = {}
+    literal_names = {run.config_name for run in runs}
+    next_suffix: dict[str, int] = {}
     for run in runs:
         found = run.by_id()
         if set(found) != expected or len(found) != len(run.results):
@@ -219,11 +225,15 @@ def response_matrix(
                 value = min(1.0, max(0.0, value))
             row.append(value)
         base = run.config_name
-        seen[base] = seen.get(base, 0) + 1
-        if seen[base] == 1:
-            names.append(base)
-        else:
-            names.append(f"{base}#{seen[base]}")
+        suffix = next_suffix.get(base, 1)
+        name = base
+        if suffix > 1:
+            name = f"{base}#{suffix}"
+            while name in literal_names:
+                suffix += 1
+                name = f"{base}#{suffix}"
+        names.append(name)
+        next_suffix[base] = suffix + 1
         matrix.append(row)
     return names, case_ids, matrix, notes
 

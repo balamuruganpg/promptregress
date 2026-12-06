@@ -21,6 +21,8 @@ from promptregress.gate import (
 )
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.models import (
+    DEFAULT_BOOTSTRAP_RESAMPLES,
+    DEFAULT_BOOTSTRAP_SEED,
     CaseResult,
     Comparison,
     CostEstimate,
@@ -747,6 +749,10 @@ def comparison_to_dict(
         "per_case": [_row_to_dict(row) for row in comparison.per_case],
         "gate": {"passed": verdict.passed, "reasons": list(verdict.reasons)},
     }
+    if comparison.n_boot != DEFAULT_BOOTSTRAP_RESAMPLES:
+        payload["n_boot"] = comparison.n_boot
+    if comparison.seed != DEFAULT_BOOTSTRAP_SEED:
+        payload["seed"] = comparison.seed
     if comparison.pairwise is not None:
         payload["pairwise"] = _pairwise_to_dict(comparison.pairwise)
     if comparison.judge_agreement:

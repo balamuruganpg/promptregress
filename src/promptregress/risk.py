@@ -53,7 +53,13 @@ from promptregress.history import is_history_record
 from promptregress.irt import run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import loads_strict_json, strip_utf8_bom_text
-from promptregress.models import CaseResult, Comparison, RunResult
+from promptregress.models import (
+    DEFAULT_BOOTSTRAP_RESAMPLES,
+    DEFAULT_BOOTSTRAP_SEED,
+    CaseResult,
+    Comparison,
+    RunResult,
+)
 from promptregress.stats import compare_runs
 
 MIN_LABELED_CASES = 20
@@ -410,15 +416,19 @@ def load_comparison(path: str | Path) -> Comparison:
     per-case pairs. Invalid UTF-8, invalid JSON, and a report that is not a
     comparison raise ``ValueError``.
 
-    The runs keep their original scores and pass bits. ``compare_runs``
-    rescales differences for the statistical calculations when finite scores
-    produce an oversized difference.
+    The runs keep their original scores and pass bits. The comparison is
+    rebuilt with the saved bootstrap settings, or defaults for fields
+    missing from older reports. ``compare_runs`` rescales differences for
+    the statistical calculations when finite scores produce an oversized
+    difference.
     """
     target = Path(path)
     return _comparison_from_payload(target, _parse_comparison_json(target, target.read_bytes()))
 
 
-def _comparison_from_payload(target: Path, payload: dict[str, object]) -> Comparison:
+def _comparison_from_payload(
+    target: Path, payload: dict[str, object], *, restore_settings: bool = True
+) -> Comparison:
     baseline = _run_side(payload, "baseline", target)
     candidate = _run_side(payload, "candidate", target)
     # Validate before compare_runs so a non-finite score fails here, with
@@ -437,7 +447,23 @@ def _comparison_from_payload(target: Path, payload: dict[str, object]) -> Compar
             per_case=[],
         )
     )
-    return compare_runs(baseline, candidate)
+    if not restore_settings:
+        return compare_runs(baseline, candidate)
+    alpha = payload.get("alpha", 0.05)
+    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not 0 <= alpha < 1:
+        raise ValueError(f"{target}: alpha must be in [0, 1)")
+    ci_method = payload.get("ci_method", "percentile")
+    if not isinstance(ci_method, str) or ci_method not in {"percentile", "bca"}:
+        raise ValueError(f"{target}: ci_method must be 'percentile' or 'bca'")
+    n_boot = payload.get("n_boot", DEFAULT_BOOTSTRAP_RESAMPLES)
+    if isinstance(n_boot, bool) or not isinstance(n_boot, int) or n_boot < 1:
+        raise ValueError(f"{target}: n_boot must be an integer >= 1")
+    seed = payload.get("seed", DEFAULT_BOOTSTRAP_SEED)
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError(f"{target}: seed must be an integer")
+    return compare_runs(
+        baseline, candidate, n_boot=n_boot, seed=seed, alpha=alpha, ci_method=ci_method
+    )
 
 
 def risk_to_dict(
@@ -964,6 +990,8 @@ def _parse_comparison_json(
                 "compare --report-json."
             ) from exc
         raise ValueError(f"{path}: invalid JSON: {exc.msg}") from exc
+    except RecursionError as exc:
+        raise ValueError(f"{path}: invalid JSON: document is too deeply nested") from exc
     except ValueError as exc:
         raise ValueError(f"{path}: invalid JSON: {exc}") from exc
     if not isinstance(payload, dict):
@@ -986,7 +1014,7 @@ def _looks_like_history(text: str) -> bool:
             continue
         try:
             row = loads_strict_json(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             return False
         return is_history_record(row)
     return False

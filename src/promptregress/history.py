@@ -26,7 +26,7 @@ rate, then gate, is a ``load_history`` note
 records. The table omits it only when the summary would be empty. An
 integer that does not fit in a float is a hard error with that same
 ``path:line`` wording, not a skipped line. Infinity stays a value: history
-prints it, trend skips it, and changepoint reports it as non-finite.
+prints it, trend warns and skips it, and changepoint reports it as non-finite.
 """
 
 import json
@@ -39,7 +39,6 @@ from typing import Any, TypeGuard
 
 from promptregress.gate import _distinct_column_places, _fmt_at, _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
-from promptregress.loading import strip_utf8_bom_text
 from promptregress.models import Comparison, RunResult
 
 _SPARK = "▁▂▃▄▅▆▇█"
@@ -172,52 +171,64 @@ def append_history(record: Mapping[str, Any], path: str | Path | None = None) ->
     return target
 
 
-def load_history(path: str | Path | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+def load_history(
+    path: str | Path | None = None, *, warn_on_infinite_scores: bool = False
+) -> tuple[list[dict[str, Any]], list[str]]:
     """Read history rows. A missing file is an empty history, not an error.
 
     Malformed lines are skipped. Their descriptions are returned as notes.
-    ``OSError`` propagates. Invalid UTF-8 raises ``ValueError`` with a
-    ``not valid UTF-8`` message (same shape as calibration / run reports).
+    An incomplete UTF-8 character at the end of a row can result from a torn
+    append and produces a line note. Other invalid UTF-8, excessive JSON
+    nesting, and ``OSError`` are hard errors.
 
     A present metric of the wrong type is kept and noted (see the module
     docstring). The first bad field wins. An integer metric that does not
     fit in a float raises ``ValueError`` ``path:line: metrics.<field> must
-    be a finite number`` instead of skipping the row.
+    be a finite number`` instead of skipping the row. Non-string timestamps
+    and NaN mean scores produce notes. Set ``warn_on_infinite_scores`` when
+    plotting a trend, where infinite scores are also skipped.
     """
     target = default_history_path() if path is None else Path(path)
     if not target.exists():
         return [], []
-    # utf-8-sig (+ residual / per-line BOM strip): a leading BOM on the
-    # first JSONL line would otherwise be skipped as "invalid JSON" and
-    # drop that row. Per-line strip keeps rows from concatenated chunks.
-    try:
-        text = strip_utf8_bom_text(target.read_text(encoding="utf-8-sig"))
-    except UnicodeError as exc:
-        raise ValueError(f"{target}: not valid UTF-8: {exc}") from exc
     records: list[dict[str, Any]] = []
     notes: list[str] = []
-    # Split on "\n" only: str.splitlines() also breaks on U+2028, U+2029,
-    # and U+0085, which json.dumps(ensure_ascii=False) can emit raw inside
-    # a string value — such a row would be cut in two and dropped as
-    # invalid JSON. A trailing "\r" (CRLF file) is stripped per line.
-    for line_number, raw in enumerate(text.split("\n"), start=1):
-        if raw.endswith("\r"):
-            raw = raw[:-1]
-        raw = raw.lstrip("\ufeff")
-        if raw.strip() == "":
+    # Bytes splitlines handles LF, CRLF, and CR without splitting on the
+    # Unicode separators that can occur literally inside JSON strings.
+    for line_number, raw in enumerate(target.read_bytes().splitlines(), start=1):
+        where = f"{target}:{line_number}"
+        try:
+            line = raw.decode("utf-8").lstrip("\ufeff")
+        except UnicodeDecodeError as exc:
+            if exc.reason != "unexpected end of data":
+                raise ValueError(f"{where}: not valid UTF-8: {exc}") from exc
+            notes.append(f"{where}: not valid UTF-8 (incomplete character at end of line)")
+            continue
+        if line.strip() == "":
             continue
         try:
-            payload = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            notes.append(f"{target}:{line_number}: invalid JSON ({exc.msg})")
+            payload = json.loads(line)
+        except RecursionError as exc:
+            raise ValueError(f"{where}: invalid JSON: document is too deeply nested") from exc
+        except ValueError as exc:
+            reason = exc.msg if isinstance(exc, json.JSONDecodeError) else str(exc)
+            notes.append(f"{where}: invalid JSON ({reason})")
             continue
         if not isinstance(payload, dict):
-            notes.append(f"{target}:{line_number}: row is not an object")
+            notes.append(f"{where}: row is not an object")
             continue
         _reject_metric_overflow(payload, target, line_number)
         problem = _metrics_type_problem(payload)
         if problem is not None:
-            notes.append(f"{target}:{line_number}: {problem}")
+            notes.append(f"{where}: {problem}")
+        if "timestamp" in payload and not isinstance(payload["timestamp"], str):
+            notes.append(f"{where}: timestamp must be a string")
+        metrics = payload.get("metrics")
+        score = metrics.get("mean_score") if isinstance(metrics, dict) else None
+        if isinstance(score, float) and (
+            math.isnan(score) or (warn_on_infinite_scores and math.isinf(score))
+        ):
+            notes.append(f"{where}: non-finite metrics.mean_score is skipped by trend")
         records.append(payload)
     return records, notes
 
@@ -230,7 +241,7 @@ def format_history_table(records: Sequence[Mapping[str, Any]]) -> str:
     win_rate_places = _distinct_column_places(_finite_metric(visible, "pairwise_win_rate"))
     body = [
         (
-            _cell(record.get("timestamp", "")),
+            _cell(_timestamp(record)),
             _cell(record.get("command", "")),
             _cell(record.get("suite", "")),
             _summary(
@@ -277,15 +288,18 @@ def suite_points(
         try:
             value = float(score)
         except OverflowError as exc:
-            stamp = record.get("timestamp")
-            where = f"record ({stamp})" if isinstance(stamp, str) and stamp != "" else "record"
+            stamp = _timestamp(record)
+            where = f"record ({stamp})" if stamp else "record"
             raise ValueError(f"{where}: mean_score must be a finite number") from exc
         if not math.isfinite(value):
             continue
-        stamp = record.get("timestamp")
-        label = stamp if isinstance(stamp, str) else ""
-        points.append((label, value))
+        points.append((_timestamp(record), value))
     return points
+
+
+def _timestamp(record: Mapping[str, Any]) -> str:
+    value = record.get("timestamp")
+    return value if isinstance(value, str) else ""
 
 
 def ascii_sparkline(values: Sequence[float]) -> str:

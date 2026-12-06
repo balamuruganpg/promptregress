@@ -462,7 +462,8 @@ def audit_comparison_files(paths: Sequence[str | Path]) -> SuiteAuditReport:
             seen.add(identity)
             data = handle.read()
         payload = _parse_comparison_json(target, data, parse_float=_audit_float)
-        comparison = _comparison_from_payload(target, payload)
+        # Audit pools run rows and validates stored summaries at their original precision.
+        comparison = _comparison_from_payload(target, payload, restore_settings=False)
         _validate_summary_fields(target, payload)
         canonical = _canonical_json(payload)
         digest = sha256(canonical.encode("ascii")).digest()

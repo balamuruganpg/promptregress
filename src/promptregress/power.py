@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from promptregress.loading import loads_strict_json, strip_utf8_bom_text
-from promptregress.risk import load_comparison
+from promptregress.risk import _comparison_from_payload
 from promptregress.stats import cohens_dz
 
 POWER_GRID = (0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95)
@@ -229,9 +229,9 @@ def load_report_diffs(path: str | Path) -> list[float]:
 def load_report_effect(path: str | Path) -> tuple[list[float], float]:
     """Diffs and Cohen's dz for ``power --from-report``.
 
-    A report with ``baseline`` and ``candidate`` runs is rebuilt by
-    :func:`promptregress.risk.load_comparison`, the same pairs ``bayes``
-    counts. Stored ``per_case`` diffs are not a second source, including a
+    A report with either run field must provide both ``baseline`` and
+    ``candidate`` runs. The pairs are rebuilt as in ``bayes``.
+    Stored ``per_case`` diffs are not a second source, including a
     signed infinity ``write_json`` emits when a finite-score difference
     overflows. The returned dz is the rebuilt comparison's ``cohens_dz``.
     A shorthand document that only has ``per_case`` still uses those diffs,
@@ -239,8 +239,8 @@ def load_report_effect(path: str | Path) -> tuple[list[float], float]:
     """
     target = Path(path)
     payload = _read_json_payload(target)
-    if _has_run_sides(payload):
-        comparison = load_comparison(target)
+    if isinstance(payload, dict) and ("baseline" in payload or "candidate" in payload):
+        comparison = _comparison_from_payload(target, payload)
         diffs = [row.diff for row in comparison.per_case]
         if not diffs:
             raise ValueError(f"{target}: comparison report has no per-case diffs")
@@ -260,17 +260,11 @@ def _read_json_payload(target: Path) -> object:
         payload: object = loads_strict_json(text)
     except json.JSONDecodeError as exc:
         raise ValueError(f"{target}: invalid JSON: {exc.msg}") from exc
+    except RecursionError as exc:
+        raise ValueError(f"{target}: invalid JSON: document is too deeply nested") from exc
     except ValueError as exc:
         raise ValueError(f"{target}: invalid JSON: {exc}") from exc
     return payload
-
-
-def _has_run_sides(payload: object) -> bool:
-    return (
-        isinstance(payload, dict)
-        and isinstance(payload.get("baseline"), dict)
-        and isinstance(payload.get("candidate"), dict)
-    )
 
 
 def _shorthand_effect(target: Path, payload: object) -> tuple[list[float], float]:
@@ -278,9 +272,17 @@ def _shorthand_effect(target: Path, payload: object) -> tuple[list[float], float
         raise ValueError(f"{target}: expected a comparison report with per_case")
     rows = payload["per_case"]
     diffs: list[float] = []
+    seen_ids: set[str] = set()
     for index, row in enumerate(rows):
         if not isinstance(row, dict) or "diff" not in row:
             raise ValueError(f"{target}: per_case[{index}] needs a diff")
+        if "case_id" in row:
+            case_id = row["case_id"]
+            if not isinstance(case_id, str):
+                raise ValueError(f"{target}: per_case[{index}].case_id must be a string")
+            if case_id in seen_ids:
+                raise ValueError(f"{target}: duplicate case id {case_id!r}")
+            seen_ids.add(case_id)
         raw = row["diff"]
         if isinstance(raw, bool) or not isinstance(raw, (int, float)):
             raise ValueError(f"{target}: per_case[{index}].diff must be a number")

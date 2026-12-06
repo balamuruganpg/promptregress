@@ -8,6 +8,8 @@ from statistics import variance as sample_variance
 
 from promptregress.calibration import judge_agreement_for_run
 from promptregress.models import (
+    DEFAULT_BOOTSTRAP_RESAMPLES,
+    DEFAULT_BOOTSTRAP_SEED,
     CaseResult,
     Comparison,
     JudgeAgreement,
@@ -203,8 +205,8 @@ def mcnemar_p_value(b: int, c: int) -> float:
 def compare_runs(
     baseline: RunResult,
     candidate: RunResult,
-    n_boot: int = 2000,
-    seed: int = 13,
+    n_boot: int = DEFAULT_BOOTSTRAP_RESAMPLES,
+    seed: int = DEFAULT_BOOTSTRAP_SEED,
     alpha: float = 0.05,
     *,
     ci_method: str = "percentile",
@@ -313,6 +315,8 @@ def compare_runs(
         slices=slices,
         details=details,
         judge_agreement=_judge_agreements(baseline, candidate),
+        n_boot=n_boot,
+        seed=seed,
     )
 
 
