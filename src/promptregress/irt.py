@@ -148,6 +148,8 @@ def run_from_dict(payload: dict[str, object], *, label: str = "run report") -> R
     Stored JSON is untrusted: non-finite scores, duplicate case ids, and
     ``n_samples`` that do not match ``sample_scores`` / ``sample_outputs``
     raise ``ValueError`` instead of producing NaN means or fake stability.
+    Derived token totals must fit the interpreter's JSON integer digit limit
+    so accepted runs can be written again as JSON numbers.
     """
     if "results" not in payload or "config_name" not in payload:
         raise ValueError(f"{label}: expected a run report with config_name and results")
@@ -166,12 +168,23 @@ def run_from_dict(payload: dict[str, object], *, label: str = "run report") -> R
             raise ValueError(f"{label}: duplicate case id {case.case_id!r}")
         seen_ids.add(case.case_id)
         results.append(case)
-    return RunResult(
+    run = RunResult(
         suite_name=suite_name,
         config_name=config_name,
         results=results,
         cost=_parse_cost(payload.get("cost"), label),
     )
+    for total_field, total in (
+        ("total_prompt_tokens", run.total_prompt_tokens),
+        ("total_completion_tokens", run.total_completion_tokens),
+        ("total_tokens", run.total_tokens),
+    ):
+        try:
+            str(total)
+        except ValueError as exc:
+            message = f"{label}: {total_field} exceeds the JSON integer digit limit"
+            raise ValueError(message) from exc
+    return run
 
 
 def response_matrix(

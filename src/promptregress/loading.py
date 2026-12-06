@@ -210,8 +210,26 @@ _MERGE_TAG = "tag:yaml.org,2002:merge"
 class _StrictLoader(yaml.SafeLoader):
     """Safe YAML loader that rejects duplicate keys and ambiguous merges."""
 
+    mapping_nodes: dict[int, yaml.MappingNode] | None = None
 
-def _construct_strict_map(loader: yaml.SafeLoader, node: yaml.Node) -> Iterator[Any]:
+
+class YAMLIntegerError(yaml.constructor.ConstructorError):
+    """A YAML integer could not be decoded at its scalar's source location."""
+
+    def __init__(self, node: yaml.Node, reason: str) -> None:
+        super().__init__(problem=reason, problem_mark=node.start_mark)
+        self.node = node
+
+
+def _construct_yaml_int(loader: yaml.SafeLoader, node: yaml.Node) -> int:
+    try:
+        value: int = loader.construct_yaml_int(node)
+    except ValueError as exc:
+        raise YAMLIntegerError(node, str(exc)) from exc
+    return value
+
+
+def _construct_strict_map(loader: _StrictLoader, node: yaml.Node) -> Iterator[Any]:
     """Build a mapping, yielding the dict before its children exist.
 
     The empty dict is published first so a cyclic anchor (``&m`` / ``*m``)
@@ -223,6 +241,8 @@ def _construct_strict_map(loader: yaml.SafeLoader, node: yaml.Node) -> Iterator[
     and the last alias for a repeated ``<<`` key.
     """
     data: dict[Any, Any] = {}
+    if loader.mapping_nodes is not None and isinstance(node, yaml.MappingNode):
+        loader.mapping_nodes[id(data)] = node
     yield data
     _reject_duplicate_and_ambiguous_merge(loader, node)
     # deep=False matches SafeConstructor: an alias back to this node returns
@@ -328,13 +348,18 @@ def _merge_source_dicts(
 
 
 _StrictLoader.add_constructor("tag:yaml.org,2002:map", _construct_strict_map)
+_StrictLoader.add_constructor("tag:yaml.org,2002:int", _construct_yaml_int)
+
+
+class DuplicateJSONKeyError(ValueError):
+    """A JSON object contains the same member more than once."""
 
 
 def _strict_object_pairs(pairs: list[tuple[Any, Any]]) -> dict[Any, Any]:
     mapping: dict[Any, Any] = {}
     for key, value in pairs:
         if key in mapping:
-            raise ValueError(f"duplicate key {key!r}")
+            raise DuplicateJSONKeyError(f"duplicate key {key!r}")
         mapping[key] = value
     return mapping
 
@@ -344,13 +369,17 @@ def loads_strict_json(text: str, *, parse_float: Callable[[str], float] = float)
     return json.loads(text, object_pairs_hook=_strict_object_pairs, parse_float=parse_float)
 
 
-def loads_strict_yaml(text: str) -> Any:
+def loads_strict_yaml(
+    text: str, *, mapping_nodes: dict[int, yaml.MappingNode] | None = None
+) -> Any:
     """Parse one YAML document, rejecting duplicate keys and ambiguous merges.
 
     Non-conflicting merges and a single ``<<`` overridden by a later key
-    match ``yaml.safe_load``. An empty document is ``None``.
+    match ``yaml.safe_load``. An empty document is ``None``. Callers can
+    collect source nodes keyed by each constructed mapping's identity.
     """
     loader = _StrictLoader(text)
+    loader.mapping_nodes = mapping_nodes
     try:
         return loader.get_single_data()
     finally:

@@ -39,6 +39,7 @@ from typing import Any, TypeGuard
 
 from promptregress.gate import _distinct_column_places, _fmt_at, _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
+from promptregress.loading import DuplicateJSONKeyError, loads_strict_json
 from promptregress.models import Comparison, RunResult
 
 _SPARK = "▁▂▃▄▅▆▇█"
@@ -179,7 +180,7 @@ def load_history(
     Malformed lines are skipped. Their descriptions are returned as notes.
     An incomplete UTF-8 character at the end of a row can result from a torn
     append and produces a line note. Other invalid UTF-8, excessive JSON
-    nesting, and ``OSError`` are hard errors.
+    nesting, duplicate JSON keys, and ``OSError`` are hard errors.
 
     A present metric of the wrong type is kept and noted (see the module
     docstring). The first bad field wins. An integer metric that does not
@@ -207,9 +208,11 @@ def load_history(
         if line.strip() == "":
             continue
         try:
-            payload = json.loads(line)
+            payload = loads_strict_json(line)
         except RecursionError as exc:
             raise ValueError(f"{where}: invalid JSON: document is too deeply nested") from exc
+        except DuplicateJSONKeyError as exc:
+            raise ValueError(f"{where}: invalid JSON: {exc}") from exc
         except ValueError as exc:
             reason = exc.msg if isinstance(exc, json.JSONDecodeError) else str(exc)
             notes.append(f"{where}: invalid JSON ({reason})")

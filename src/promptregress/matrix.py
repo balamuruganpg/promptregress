@@ -8,7 +8,7 @@ difference is 0 with a point interval. This is a ranking, not a gate.
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -19,7 +19,7 @@ import yaml
 from promptregress.cache import ResponseCache
 from promptregress.gate import _decision_places, _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text
-from promptregress.loading import loads_strict_yaml, strip_utf8_bom_text
+from promptregress.loading import YAMLIntegerError, loads_strict_yaml, strip_utf8_bom_text
 from promptregress.models import RunResult, Suite
 from promptregress.providers import Provider, provider_model_name
 from promptregress.runner import run_suite
@@ -98,10 +98,15 @@ def load_matrix(path: str | Path) -> list[MatrixConfig]:
         text = strip_utf8_bom_text(matrix_path.read_text(encoding="utf-8-sig"))
     except UnicodeError as exc:
         raise MatrixError(f"Matrix file {matrix_path} is not valid UTF-8: {exc}") from exc
+    mapping_nodes: dict[int, yaml.MappingNode] = {}
     try:
-        loaded = loads_strict_yaml(text)
+        loaded = loads_strict_yaml(text, mapping_nodes=mapping_nodes)
     except RecursionError as exc:
         raise MatrixError(f"{matrix_path}: invalid YAML: document is too deeply nested") from exc
+    except YAMLIntegerError as exc:
+        field = _yaml_integer_field(exc.node, reversed(mapping_nodes.values()))
+        where = f"{matrix_path}:{exc.node.start_mark.line + 1}"
+        raise MatrixError(f"{where}: invalid YAML {field}: {exc.problem}") from exc
     except yaml.YAMLError as exc:
         raise MatrixError(f"Matrix file is not valid YAML: {exc}") from exc
     raw_items = _raw_items(loaded, matrix_path)
@@ -110,11 +115,36 @@ def load_matrix(path: str | Path) -> list[MatrixConfig]:
     configs: list[MatrixConfig] = []
     seen: set[str] = set()
     for index, (name, body) in enumerate(raw_items):
-        configs.append(_config_from_body(name, body, index))
+        configs.append(_config_from_body(name, body, index, matrix_path, mapping_nodes[id(body)]))
         if name in seen:
             raise MatrixError(f"Duplicate matrix config name {name!r}")
         seen.add(name)
     return configs
+
+
+def _yaml_integer_field(node: yaml.Node, mappings: Iterable[yaml.MappingNode]) -> str:
+    for mapping in mappings:
+        for key, value in mapping.value:
+            if key is node:
+                return "mapping key"
+            if isinstance(key, yaml.ScalarNode) and _contains_yaml_scalar(value, node):
+                return f"field {key.value!r}"
+    return "integer"
+
+
+def _contains_yaml_scalar(value: yaml.Node, target: yaml.Node) -> bool:
+    # Deeper mappings have their own field names. Sequences retain the field
+    # name of their containing mapping, including when aliases form a cycle.
+    pending = [value]
+    seen: set[yaml.Node] = set()
+    while pending:
+        node = pending.pop()
+        if node is target:
+            return True
+        if isinstance(node, yaml.SequenceNode) and node not in seen:
+            seen.add(node)
+            pending.extend(node.value)
+    return False
 
 
 def run_matrix(
@@ -305,7 +335,9 @@ def _raw_items(loaded: Any, path: Path) -> list[tuple[str, Any]]:
     raise MatrixError(f"{path}: matrix must be a list or a mapping of configs")
 
 
-def _config_from_body(name: str, body: dict[str, Any], index: int) -> MatrixConfig:
+def _config_from_body(
+    name: str, body: dict[str, Any], index: int, path: Path, node: yaml.MappingNode
+) -> MatrixConfig:
     provider = body.get("provider")
     if not isinstance(provider, str) or provider not in _PROVIDER_KINDS:
         raise MatrixError(f"Config {name!r} provider must be one of: mock, echo, openai")
@@ -316,7 +348,7 @@ def _config_from_body(name: str, body: dict[str, Any], index: int) -> MatrixConf
     api_key = _optional_str(body, "api_key", name)
     base_url = _optional_str(body, "base_url", name)
     mock_default = _optional_str(body, "mock_default", name)
-    timeout = _optional_timeout(body, name)
+    timeout = _optional_timeout(body, name, path, node)
     mock_rules: tuple[tuple[str, str], ...] | None
     if "mock_rules" not in body or body["mock_rules"] is None:
         mock_rules = None
@@ -347,13 +379,29 @@ def _optional_str(body: dict[str, Any], key: str, name: str) -> str | None:
     return value
 
 
-def _optional_timeout(body: dict[str, Any], name: str) -> float | None:
+def _optional_timeout(
+    body: dict[str, Any], name: str, path: Path, node: yaml.MappingNode
+) -> float | None:
     if "timeout" not in body or body["timeout"] is None:
         return None
     value = body["timeout"]
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) <= 0:
-        raise MatrixError(f"Config {name!r} timeout must be a positive number")
-    return float(value)
+    problem = f"Config {name!r} timeout must be a positive number"
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise MatrixError(problem)
+    try:
+        timeout = float(value)
+    except OverflowError as exc:
+        mark = next(
+            value_node.start_mark
+            for key, value_node in reversed(node.value)
+            if isinstance(key, yaml.ScalarNode) and key.value == "timeout"
+        )
+        raise MatrixError(
+            f"{path}:{mark.line + 1}: config {name!r} field 'timeout' must fit in a float"
+        ) from exc
+    if timeout <= 0:
+        raise MatrixError(problem)
+    return timeout
 
 
 def _rule_list(raw: Any, name: str) -> list[tuple[str, str]]:

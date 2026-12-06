@@ -923,18 +923,16 @@ def _format_score(value: float) -> str:
     return f"{value:.6f}"
 
 
-def _seconds(latency_ms: float) -> str:
-    """Suite/case ``time`` in seconds. Non-finite or negative latency is ``0``.
-
-    Signed zero (``-0.0``) is normalised to ``0.000000`` so the attribute
-    never carries a minus that CI consumers treat as corrupt, matching the
-    clamp used for strictly negative values.
-    """
-    seconds = latency_ms / 1000.0
-    if not math.isfinite(seconds) or seconds < 0.0:
-        return "0.000000"
-    # ``-0.0 + 0.0`` is ``0.0``; ``f"{-0.0:.6f}"`` would be ``-0.000000``.
-    return f"{seconds + 0.0:.6f}"
+def _seconds(latency_ms: float) -> float:
+    """Convert milliseconds to seconds, normalizing negative and non-finite times."""
+    if latency_ms <= 0:
+        return 0.0
+    try:
+        # An integer divisor keeps integer milliseconds exact until after division.
+        seconds = latency_ms / 1000
+    except OverflowError:
+        return 0.0
+    return seconds if math.isfinite(seconds) else 0.0
 
 
 def _xml_text(value: object) -> str:
@@ -943,6 +941,11 @@ def _xml_text(value: object) -> str:
 
 def _suite_element(run: RunResult, notes: Mapping[str, str]) -> Element:
     failures = sum(1 for result in run.results if not result.passed)
+    case_times = [_seconds(result.latency_ms) for result in run.results]
+    try:
+        total_time = math.fsum(case_times)
+    except OverflowError:
+        total_time = 0.0
     suite = Element(
         "testsuite",
         {
@@ -950,21 +953,21 @@ def _suite_element(run: RunResult, notes: Mapping[str, str]) -> Element:
             "tests": str(len(run.results)),
             "failures": str(failures),
             "errors": "0",
-            "time": _seconds(run.total_latency_ms),
+            "time": f"{total_time:.6f}",
         },
     )
-    for result in run.results:
-        suite.append(_case_element(run, result, notes.get(result.case_id)))
+    for result, seconds in zip(run.results, case_times, strict=True):
+        suite.append(_case_element(run, result, notes.get(result.case_id), seconds))
     return suite
 
 
-def _case_element(run: RunResult, result: CaseResult, note: str | None) -> Element:
+def _case_element(run: RunResult, result: CaseResult, note: str | None, seconds: float) -> Element:
     case = Element(
         "testcase",
         {
             "classname": _xml_text(run.suite_name),
             "name": _xml_text(result.case_id),
-            "time": _seconds(result.latency_ms),
+            "time": f"{seconds:.6f}",
         },
     )
     if not result.passed:

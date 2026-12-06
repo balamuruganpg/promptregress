@@ -4,6 +4,7 @@ import math
 import random
 from collections import Counter, defaultdict
 from collections.abc import Sequence
+from statistics import mean as exact_mean
 from statistics import variance as sample_variance
 
 from promptregress.calibration import judge_agreement_for_run
@@ -124,8 +125,12 @@ def cohens_dz(diffs: Sequence[float]) -> float:
     ``n < 2`` returns ``0.0``. Zero variance with a zero mean returns ``0.0``;
     a non-zero constant mean returns signed infinity.
     """
-    mean, variance = _paired_moments(_finite_values(diffs, "diffs"))
-    return _dz_from_moments(mean, variance, _TIE_EPS)
+    values = _finite_values(diffs, "diffs")
+    scale = _diff_scale(max(map(abs, values), default=0.0))
+    if scale != 1.0:
+        values = [value * scale for value in values]
+    mean, variance = _paired_moments(values, scaled=scale != 1.0)
+    return _dz_from_moments(mean, variance, _TIE_EPS * scale)
 
 
 def _paired_moments(values: list[float], *, scaled: bool = False) -> tuple[float, float]:
@@ -133,7 +138,7 @@ def _paired_moments(values: list[float], *, scaled: bool = False) -> tuple[float
     if n < 2:
         return (0.0, 0.0)
     if scaled:
-        return (math.fsum(values) / n, sample_variance(values))
+        return (exact_mean(values), sample_variance(values))
     mean = sum(values) / n
     sum_sq = sum((item - mean) ** 2 for item in values)
     return (mean, sum_sq / (n - 1))
@@ -322,15 +327,13 @@ def compare_runs(
 
 def _comparison_diffs(rows: Sequence[PairedRow]) -> tuple[list[float], float]:
     diffs = [row.diff for row in rows]
-    peak = max(map(abs, diffs), default=0.0)
-    if peak <= 2.0**_DIFF_SCALE_EXPONENT:
-        return sorted(diffs, reverse=True), 1.0
+    scale = _diff_scale(max(map(abs, diffs), default=0.0))
+    if scale == 1.0:
+        return sorted(diffs, reverse=True), scale
 
     # Two finite binary64 scores can differ by up to twice the largest float.
     # Scaling by a power of two leaves room for sums, squares, and cubes
     # while keeping every difference above the tie threshold in range.
-    exponent = 1025 if math.isinf(peak) else math.frexp(peak)[1]
-    scale = math.ldexp(1.0, _DIFF_SCALE_EXPONENT - exponent)
     diffs = [
         row.candidate_score * scale - row.baseline_score * scale
         if math.isinf(row.diff)
@@ -338,6 +341,13 @@ def _comparison_diffs(rows: Sequence[PairedRow]) -> tuple[list[float], float]:
         for row in rows
     ]
     return sorted(diffs, reverse=True), scale
+
+
+def _diff_scale(peak: float) -> float:
+    if peak <= 2.0**_DIFF_SCALE_EXPONENT:
+        return 1.0
+    exponent = 1025 if math.isinf(peak) else math.frexp(peak)[1]
+    return math.ldexp(1.0, _DIFF_SCALE_EXPONENT - exponent)
 
 
 def _score_summary(
@@ -384,7 +394,8 @@ def _mean_confidence_interval(
     if not values:
         return (0.0, 0.0, [])
     scaled = scale != 1.0
-    means = _bootstrap_means(values, n_boot=n_boot, seed=seed, accurate_sum=scaled)
+    exact_sum = not scaled and _diff_scale(max(map(abs, values))) != 1.0
+    means = _bootstrap_means(values, n_boot, seed, accurate_sum=scaled, exact_sum=exact_sum)
     means.sort()
     low_pct = 100.0 * (alpha_value / 2.0)
     high_pct = 100.0 * (1.0 - alpha_value / 2.0)
@@ -392,7 +403,10 @@ def _mean_confidence_interval(
     if method == "percentile":
         return (percentile[0], percentile[1], [])
     tie_eps = _TIE_EPS * scale
-    hat = (math.fsum(values) if scaled else sum(values)) / len(values)
+    if exact_sum:
+        hat = exact_mean(values)
+    else:
+        hat = (math.fsum(values) if scaled else sum(values)) / len(values)
     bca = _bca_interval(values, means, alpha_value, hat, tie_eps)
     if bca is None:
         return (percentile[0], percentile[1], [_bca_fallback_note(values, means, hat, tie_eps)])
@@ -400,10 +414,14 @@ def _mean_confidence_interval(
 
 
 def _bootstrap_means(
-    values: list[float], n_boot: int, seed: int, *, accurate_sum: bool
+    values: list[float], n_boot: int, seed: int, *, accurate_sum: bool, exact_sum: bool
 ) -> list[float]:
     rng = random.Random(seed)
     width = len(values)
+    if exact_sum:
+        return [
+            exact_mean(values[rng.randrange(width)] for _ in range(width)) for _ in range(n_boot)
+        ]
     if accurate_sum:
         return [
             math.fsum(values[rng.randrange(width)] for _ in range(width)) / width
@@ -428,10 +446,12 @@ def _percentile(sorted_values: list[float], pct: float) -> float:
     rank = (pct / 100.0) * (count - 1)
     low_index = math.floor(rank)
     high_index = math.ceil(rank)
-    if low_index == high_index:
-        return sorted_values[low_index]
+    low = sorted_values[low_index]
+    high = sorted_values[high_index]
+    if low == high:
+        return low
     weight = rank - low_index
-    return sorted_values[low_index] * (1.0 - weight) + sorted_values[high_index] * weight
+    return low * (1.0 - weight) + high * weight
 
 
 def _bca_interval(
@@ -474,6 +494,9 @@ def _jackknife_acceleration(values: list[float]) -> float | None:
     n = len(values)
     if n < 3:
         return None
+    scale = _diff_scale(max(map(abs, values)))
+    if scale != 1.0:
+        values = [value * scale for value in values]
     total = sum(values)
     jack = [(total - values[index]) / (n - 1) for index in range(n)]
     jack_mean = sum(jack) / n

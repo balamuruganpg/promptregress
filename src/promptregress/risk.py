@@ -58,6 +58,8 @@ from promptregress.models import (
     DEFAULT_BOOTSTRAP_SEED,
     CaseResult,
     Comparison,
+    DriftCase,
+    DriftSummary,
     RunResult,
 )
 from promptregress.stats import compare_runs
@@ -418,7 +420,8 @@ def load_comparison(path: str | Path) -> Comparison:
 
     The runs keep their original scores and pass bits. The comparison is
     rebuilt with the saved bootstrap settings, or defaults for fields
-    missing from older reports. ``compare_runs`` rescales differences for
+    missing from older reports. Saved semantic drift is restored when present.
+    ``compare_runs`` rescales differences for
     the statistical calculations when finite scores produce an oversized
     difference.
     """
@@ -461,9 +464,39 @@ def _comparison_from_payload(
     seed = payload.get("seed", DEFAULT_BOOTSTRAP_SEED)
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise ValueError(f"{target}: seed must be an integer")
-    return compare_runs(
+    comparison = compare_runs(
         baseline, candidate, n_boot=n_boot, seed=seed, alpha=alpha, ci_method=ci_method
     )
+    return replace(comparison, drift=_parse_drift(payload.get("drift"), target))
+
+
+def _parse_drift(raw: object, target: Path) -> DriftSummary | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"{target}: drift must be an object or null")
+    embedder = raw.get("embedder")
+    if not isinstance(embedder, str):
+        raise ValueError(f"{target}: drift.embedder must be a string")
+    return DriftSummary(
+        embedder=embedder,
+        mean_drift=_finite(raw.get("mean_drift"), f"{target}: drift.mean_drift"),
+        max_drift=_finite(raw.get("max_drift"), f"{target}: drift.max_drift"),
+        per_case=_drift_cases(raw.get("per_case"), f"{target}: drift.per_case"),
+        top=_drift_cases(raw.get("top"), f"{target}: drift.top"),
+    )
+
+
+def _drift_cases(raw: object, label: str) -> list[DriftCase]:
+    if not isinstance(raw, list):
+        raise ValueError(f"{label} must be a list")
+    rows: list[DriftCase] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict) or not isinstance(item.get("case_id"), str):
+            raise ValueError(f"{label}[{index}] must be an object with a string case_id")
+        drift = _finite(item.get("drift"), f"{label}[{index}].drift")
+        rows.append(DriftCase(item["case_id"], drift))
+    return rows
 
 
 def risk_to_dict(

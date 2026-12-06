@@ -19,14 +19,15 @@ Statistic
 
 Let ``x_0, ..., x_{n-1}`` be the scored means and let ``k`` run from 1
 through ``n - 1``. The before segment is the first ``k`` scores and the
-after segment is the rest. Each segment mean is ``math.fsum`` of that
-segment divided by its length. The CUSUM statistic at ``k`` is::
+after segment is the rest. The CUSUM statistic at ``k`` is::
 
     C_k = sqrt(k * (n - k) / n) * abs(before_mean - after_mean)
 
 ``change_index`` is the ``k`` that maximises ``C_k``. The smallest ``k``
-wins a tie. ``mean_shift`` is ``after_mean - before_mean``. The reported
-statistic is ``C`` at ``change_index``. It is not divided by the series
+wins a tie. The split and permutation comparisons use exact squared
+statistics. The two segment means and their difference (``mean_shift``)
+are rounded for reporting. The reported statistic is ``C`` at
+``change_index``. It is not divided by the series
 standard deviation: that factor is the same for every permutation of these
 values, so it does not change the argmax or the p-value, and it is
 undefined when the series is constant.
@@ -76,8 +77,8 @@ CHANGEPOINT_NOTE = (
     "The series is metrics.mean_score in history-file order. "
     "change_index is the 0-based index of the first run after the split. "
     "It maximises C_k = sqrt(k*(n-k)/n) * abs(before_mean - after_mean) "
-    "for k from 1 to n-1. Each segment mean is math.fsum of that segment "
-    "divided by its length. The smallest k wins a tie. "
+    "for k from 1 to n-1. Splits and permutations compare exact squared statistics. "
+    "The smallest k wins a tie. "
     "mean_shift is after_mean minus before_mean. "
     "The p-value is (1 + the number of permutations whose maximum C is at "
     "least the observed statistic) / (permutations + 1). "
@@ -181,10 +182,36 @@ def detect_changepoint(
     if not scored:
         raise ValueError("empty history: no mean_score rows")
     scores = [score for score, _ref in scored]
-    change_index, statistic, before_mean, after_mean = _analyze(scores)
+    n = len(scores)
+    if n < MIN_RUNS:
+        raise ValueError(f"changepoint needs at least {MIN_RUNS} scored runs, got {n}")
+    if all(score == scores[0] for score in scores):
+        raise ValueError("constant series: no variance to test")
+
+    # Binary floats have power-of-two denominators. Sum them in common
+    # integer units so even adjacent floats near the range limit stay distinct.
+    ratios = [score.as_integer_ratio() for score in scores]
+    denominator = max(divisor for _, divisor in ratios)
+    units = [numerator * (denominator // divisor) for numerator, divisor in ratios]
+    total = sum(units)
+    change_index, gap_numerator = _best_split(units, total)
+    before_total = sum(units[:change_index])
+    after_n = n - change_index
+    split_weight = change_index * after_n
+    before_mean = before_total / (denominator * change_index)
+    after_mean = (total - before_total) / (denominator * after_n)
+    try:
+        mean_shift = -gap_numerator / (denominator * split_weight)
+    except OverflowError as exc:
+        raise ValueError("change-point statistic is non-finite") from exc
+    statistic = math.sqrt(split_weight / n) * abs(mean_shift)
+    if not math.isfinite(statistic):
+        raise ValueError("change-point statistic is non-finite")
     p_value = _permutation_p_value(
-        scores,
-        statistic,
+        units,
+        total,
+        gap_numerator**2,
+        split_weight,
         seed=seed_value,
         permutations=permutation_count,
     )
@@ -194,7 +221,7 @@ def detect_changepoint(
         change_index=change_index,
         before_mean=before_mean,
         after_mean=after_mean,
-        mean_shift=after_mean - before_mean,
+        mean_shift=mean_shift,
         statistic=statistic,
         p_value=p_value,
         permutations=permutation_count,
@@ -266,87 +293,46 @@ def write_changepoint_json(payload: Mapping[str, object], path: str | Path) -> N
     atomic_write_text(path, strip_unpaired_surrogates(text))
 
 
-def _analyze(scores: Sequence[float]) -> tuple[int, float, float, float]:
-    """Return ``(change_index, statistic, before_mean, after_mean)``.
-
-    Refuses a series shorter than :data:`MIN_RUNS` and a constant series.
-    ``scores`` must already be finite numbers.
-    """
-    n = len(scores)
-    if n < MIN_RUNS:
-        raise ValueError(f"changepoint needs at least {MIN_RUNS} scored runs, got {n}")
-    first = scores[0]
-    if all(score == first for score in scores):
-        raise ValueError("constant series: no variance to test")
-    change_index, statistic, before_mean, after_mean = _best_split(scores)
-    # A negative statistic means every split was non-finite, so the -1
-    # sentinel never became a real C_k. Do not report it.
-    if statistic < 0.0 or not math.isfinite(statistic):
-        raise ValueError("change-point statistic is non-finite")
-    return change_index, statistic, before_mean, after_mean
-
-
-def _segment_mean(values: Sequence[float]) -> float:
-    """``math.fsum(values) / len(values)``.
-
-    ``fsum`` raises ``OverflowError`` when the running sum leaves the float
-    range, even though the mean of finite values is finite. Equal values
-    return that value. Any other series divides first and sums those terms.
-    """
-    count = len(values)
-    try:
-        return math.fsum(values) / count
-    except OverflowError:
-        first = values[0]
-        if all(value == first for value in values):
-            return float(first)
-        try:
-            return math.fsum(value / count for value in values)
-        except OverflowError:
-            return math.inf
-
-
-def _best_split(scores: Sequence[float]) -> tuple[int, float, float, float]:
-    """Maximiser of ``C_k``. The smallest ``k`` wins a tie.
-
-    Returns ``(k, C_k, before_mean, after_mean)``.
-    """
-    n = len(scores)
+def _best_split(units: Sequence[int], total: int) -> tuple[int, int]:
+    """Return the first maximizing split and its signed mean-gap numerator."""
+    n = len(units)
+    prefix = 0
     best_k = 1
-    best_stat = -1.0
-    best_before = 0.0
-    best_after = 0.0
+    best_gap_numerator = 0
+    best_squared = 0
+    best_weight = n - 1
     for k in range(1, n):
-        before_mean = _segment_mean(scores[:k])
-        after_mean = _segment_mean(scores[k:])
-        try:
-            gap = abs(before_mean - after_mean)
-        except OverflowError:
-            gap = math.inf
-        stat = math.sqrt((k * (n - k)) / n) * gap
-        if stat > best_stat:
+        prefix += units[k - 1]
+        gap_numerator = n * prefix - k * total
+        # C_k² is gap_numerator² / (n * k * (n-k) * denominator²).
+        # The common factors cancel, so compare by cross multiplication.
+        squared = gap_numerator**2
+        weight = k * (n - k)
+        if squared * best_weight > best_squared * weight:
             best_k = k
-            best_stat = stat
-            best_before = before_mean
-            best_after = after_mean
-    return best_k, best_stat, best_before, best_after
+            best_gap_numerator = gap_numerator
+            best_squared = squared
+            best_weight = weight
+    return best_k, best_gap_numerator
 
 
 def _permutation_p_value(
-    scores: Sequence[float],
-    observed: float,
+    units: Sequence[int],
+    total: int,
+    observed_squared: int,
+    observed_weight: int,
     *,
     seed: int,
     permutations: int,
 ) -> float:
     """Monte Carlo p-value of the maximum CUSUM. See the module docstring."""
     rng = random.Random(seed)
-    pool = list(scores)
+    pool = list(units)
     exceed = 0
     for _ in range(permutations):
         rng.shuffle(pool)
-        _k, stat, _before, _after = _best_split(pool)
-        if stat >= observed:
+        k, gap_numerator = _best_split(pool, total)
+        if gap_numerator**2 * observed_weight >= observed_squared * k * (len(pool) - k):
             exceed += 1
     return (exceed + 1) / (permutations + 1)
 
