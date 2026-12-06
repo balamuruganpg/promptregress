@@ -191,14 +191,16 @@ def atomic_write_texts(
             for target, (tmp_path, _, copy_replacement_mode) in staged.items():
                 original = backups.get(target)
                 source = tmp_path if original is None else original.parent / "rename" / "pending"
-                if copy_replacement_mode:
-                    # The symlink may have been replaced since the backup was staged.
-                    current = _output_stat(target)
-                    if current is not None and stat.S_ISREG(current.st_mode):
-                        source.chmod(stat.S_IMODE(current.st_mode))
-                os.replace(source, target)
+                current = _output_stat(target) if copy_replacement_mode else None
+                _install_staged_output(
+                    source,
+                    target,
+                    copy_replacement_mode=copy_replacement_mode,
+                    observed=current,
+                )
                 installed.append(target)
                 if original is not None:
+                    _record_install_time(target, original.parent)
                     with suppress(OSError), _lock_backups(target.parent):
                         _observe_install(target)
         except BaseException as exc:
@@ -232,6 +234,49 @@ def _output_stat(path: Path) -> os.stat_result | None:
         return path.lstat()
     except FileNotFoundError:
         return None
+
+
+def _install_staged_output(
+    source: Path,
+    target: Path,
+    *,
+    copy_replacement_mode: bool,
+    observed: os.stat_result | None,
+) -> None:
+    """Install through ``os.replace``, preserving a recently replaced mode.
+
+    For symlink destinations, inspect the entry immediately before the rename
+    and copy a raced-in regular file's mode onto the staged inode. A writer can
+    still replace the entry in the tiny interval inside the OS rename call; the
+    displaced entry is no longer available to inspect after ``os.replace``.
+    """
+    if copy_replacement_mode:
+        current = _output_stat(target)
+        if current is not None and stat.S_ISREG(current.st_mode):
+            source.chmod(stat.S_IMODE(current.st_mode))
+        elif current is None and observed is not None and stat.S_ISREG(observed.st_mode):
+            # Preserve the last known regular-file mode if another writer
+            # removed the target between the outer stat and this install.
+            source.chmod(stat.S_IMODE(observed.st_mode))
+    os.replace(source, target)
+
+
+def _record_install_time(target: Path, directory: Path) -> None:
+    """Keep install ordering while outputs and their backups are later detached."""
+    stamp = (directory / "rename").stat().st_mtime_ns
+    marker = directory / "installed-at"
+    marker.touch(exist_ok=True)
+    os.utime(marker, ns=(stamp, stamp))
+    order = directory / "order"
+    order.mkdir(exist_ok=True)
+    for owner in _backup_directories(target, _backup_prefix(target)):
+        staged = _output_stat(owner / "staged")
+        owner_stamp = _install_timestamp(owner)
+        if staged is None or owner_stamp is None:
+            continue
+        retained = order / str(staged.st_ino)
+        retained.touch(exist_ok=True)
+        os.utime(retained, ns=(owner_stamp, owner_stamp))
 
 
 def _restore_output(
@@ -394,6 +439,11 @@ def _discard_backup(target: Path, directory: Path) -> None:
             (recovery / "original").unlink(missing_ok=True)
             (recovery / "previous").unlink(missing_ok=True)
             recovery.rmdir()
+        order = directory / "order"
+        if order.is_dir():
+            for marker in order.iterdir():
+                marker.unlink(missing_ok=True)
+            order.rmdir()
         failure = directory / "detached-failure"
         if failure.is_dir():
             (failure / "original").unlink(missing_ok=True)
@@ -408,6 +458,7 @@ def _discard_backup(target: Path, directory: Path) -> None:
             "superseded",
             "retained-recovery",
             "displaced",
+            "installed-at",
         ):
             (directory / name).unlink(missing_ok=True)
         directory.rmdir()
@@ -447,6 +498,41 @@ def _is_newer_install(info: os.stat_result | None, directory: Path, prefix: str)
         return False
     other = directory.with_name(f"{prefix}{info.st_ino}")
     return directory in _predecessor_backups(other, prefix)
+
+
+def _install_timestamp(directory: Path, inode: int | None = None) -> int | None:
+    marker = directory / "installed-at" if inode is None else directory / "order" / str(inode)
+    info = _output_stat(marker)
+    return None if info is None else info.st_mtime_ns
+
+
+def _publish_committed_success(
+    target: Path,
+    current: os.stat_result,
+    directory: Path,
+    prefix: str,
+    cleanup: ExitStack,
+) -> bool:
+    """Replace an older committed report with this later successful install."""
+    candidate_time = _install_timestamp(directory)
+    if candidate_time is None:
+        return False
+    owner = target.with_name(f"{prefix}{current.st_ino}")
+    previous_time = _install_timestamp(directory, current.st_ino)
+    if previous_time is None:
+        previous = _output_stat(owner / "staged")
+        if previous is None or not os.path.samestat(previous, current):
+            return False
+        previous_time = _install_timestamp(owner)
+    if previous_time is None or candidate_time <= previous_time:
+        return False
+    _restore_output(target, current, directory / "staged", cleanup)
+    return True
+
+
+def _is_later_install(left: Path, right: Path) -> bool:
+    left_time, right_time = _install_timestamp(left), _install_timestamp(right)
+    return left_time is not None and right_time is not None and left_time > right_time
 
 
 def _backup_directories(target: Path, prefix: str) -> Iterator[Path]:
@@ -602,38 +688,44 @@ def _rebase_backups(
                 return
             source = directory / "staged"
             if not owns_target:
+                if current is not None and _publish_committed_success(
+                    target, current, directory, prefix, cleanup
+                ):
+                    current = _output_stat(target)
+                    owns_target = current is not None and os.path.samestat(current, installed)
                 # A rollback can finish before this writer publishes. Recover only
                 # over a snapshot that rollback restored, or into its empty slot.
-                recovery = directory / "recovery"
-                retained = directory / "retained-recovery"
-                if recovery.is_dir() or (
-                    current is not None and _output_stat(retained) is not None
-                ):
-                    if current is None:
-                        saved = _output_stat(recovery / "original")
-                        if not _is_newer_install(saved, directory, prefix):
-                            with suppress(FileExistsError):
-                                _link_backup(source, target)
+                if not owns_target:
+                    recovery = directory / "recovery"
+                    retained = directory / "retained-recovery"
+                    if recovery.is_dir() or (
+                        current is not None and _output_stat(retained) is not None
+                    ):
+                        if current is None:
+                            saved = _output_stat(recovery / "original")
+                            if not _is_newer_install(saved, directory, prefix):
+                                with suppress(FileExistsError):
+                                    _link_backup(source, target)
+                        else:
+                            for path in (recovery / "original", recovery / "previous", retained):
+                                saved = _output_stat(path)
+                                if saved is not None and os.path.samestat(current, saved):
+                                    if not _is_newer_install(saved, directory, prefix):
+                                        _restore_output(target, saved, source, cleanup)
+                                    break
                     else:
-                        for path in (recovery / "original", recovery / "previous", retained):
-                            saved = _output_stat(path)
-                            if saved is not None and os.path.samestat(current, saved):
-                                if not _is_newer_install(saved, directory, prefix):
-                                    _restore_output(target, saved, source, cleanup)
-                                break
-                else:
-                    _recover_detached_install(target, current, directory, prefix, cleanup)
-                current = _output_stat(target)
-                if current is None:
-                    # An in-flight rollback still needs this commit even when the
-                    # install-order guard prevents restoring into the empty slot.
-                    if _displaced_output(target) is None:
-                        return
-                elif not os.path.samestat(current, installed):
-                    owner = target.with_name(f"{prefix}{current.st_ino}")
-                    # An unfinished writer can still need this commit for rollback.
-                    if not (owner / "staged").is_file() or (owner / "committed").is_file():
-                        return
+                        _recover_detached_install(target, current, directory, prefix, cleanup)
+                    current = _output_stat(target)
+                    if current is None:
+                        # An in-flight rollback still needs this commit even when the
+                        # install-order guard prevents restoring into the empty slot.
+                        if _displaced_output(target) is None:
+                            return
+                    elif not os.path.samestat(current, installed):
+                        owner = target.with_name(f"{prefix}{current.st_ino}")
+                        # An unfinished writer can still need this commit for rollback.
+                        if not (owner / "staged").is_file() or (owner / "committed").is_file():
+                            return
                 for earlier in _predecessor_backups(directory, prefix):
                     if (earlier / "staged").is_file():
                         (earlier / "superseded").touch()
@@ -665,7 +757,7 @@ def _rebase_backups(
                             # A rollback can have restored this older inode.
                             if not _is_newer_install(
                                 _output_stat(entry / "staged"), directory, prefix
-                            ):
+                            ) and not _is_later_install(entry, directory):
                                 (entry / "superseded").touch()
                         else:
                             recovery = entry / "recovery"
