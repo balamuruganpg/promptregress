@@ -49,8 +49,9 @@ from fractions import Fraction
 from pathlib import Path
 from statistics import mean
 
+from promptregress.drift import summarize_drift
 from promptregress.history import is_history_record
-from promptregress.irt import run_from_dict
+from promptregress.irt import _ReportFloat, run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import loads_strict_json, strip_utf8_bom_text
 from promptregress.models import (
@@ -426,7 +427,8 @@ def load_comparison(path: str | Path) -> Comparison:
     difference.
     """
     target = Path(path)
-    return _comparison_from_payload(target, _parse_comparison_json(target, target.read_bytes()))
+    payload = _parse_comparison_json(target, target.read_bytes(), parse_float=_ReportFloat)
+    return _comparison_from_payload(target, payload)
 
 
 def _comparison_from_payload(
@@ -484,15 +486,9 @@ def _parse_drift(raw: object, target: Path, paired_ids: set[str]) -> DriftSummar
     per_case = _drift_cases(raw.get("per_case"), label)
     if len(per_case) != len(paired_ids) or {row.case_id for row in per_case} != paired_ids:
         raise ValueError(f"{label} must contain exactly one row for every paired case")
-    # The gate uses the mean of the restored case evidence.
-    mean_drift = math.fsum(row.drift for row in per_case) / len(per_case) if per_case else 0.0
-    return DriftSummary(
-        embedder=embedder,
-        mean_drift=mean_drift,
-        max_drift=_finite(raw.get("max_drift"), f"{target}: drift.max_drift"),
-        per_case=per_case,
-        top=_drift_cases(raw.get("top"), f"{target}: drift.top"),
-    )
+    _finite(raw.get("max_drift"), f"{target}: drift.max_drift")
+    _drift_cases(raw.get("top"), f"{target}: drift.top")
+    return summarize_drift(per_case, embedder)
 
 
 def _drift_cases(raw: object, label: str) -> list[DriftCase]:

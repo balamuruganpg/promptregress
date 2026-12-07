@@ -425,53 +425,38 @@ def _mean_confidence_interval(
     if not values:
         return (0.0, 0.0, [])
     notes: list[str] = []
-    low_pct = 100.0 * (alpha_value / 2.0)
-    high_pct = 100.0 * (1.0 - alpha_value / 2.0)
-    if method == "bca" or scale != 1.0 or max(map(abs, values)) > 2.0**_DIFF_SCALE_EXPONENT:
-        # Express the floats or exact differences in common binary units.
-        ratios = [value.as_integer_ratio() for value in values]
-        denominator = max(divisor for _, divisor in ratios)
-        units = [numerator * (denominator // divisor) for numerator, divisor in ratios]
-        width = len(units)
-        rng = random.Random(seed)
-        totals = sorted(sum(units[rng.randrange(width)] for _ in units) for _ in range(n_boot))
-        if method == "bca":
-            adjusted, fallback = _bca_percentiles(
-                units, totals, denominator, alpha_value, _TIE_EPS * scale
-            )
-            if adjusted is None:
-                notes.append(f"BCa fell back to percentile: {fallback}.")
-            else:
-                low_pct, high_pct = adjusted
-        return (
-            linear_percentile(totals, low_pct, divisor=width * denominator),
-            linear_percentile(totals, high_pct, divisor=width * denominator),
-            notes,
-        )
-
-    means = sorted(_bootstrap_means(list(map(float, values)), n_boot, seed))
-    return (linear_percentile(means, low_pct), linear_percentile(means, high_pct), notes)
-
-
-def _bootstrap_means(values: list[float], n_boot: int, seed: int) -> list[float]:
+    # Interpret the nominal alpha as a decimal setting and keep both tails exact.
+    tail = Fraction(str(alpha_value)) / 2
+    low_prob: Fraction | float = tail
+    high_prob: Fraction | float = 1 - tail
+    # Keep resample totals in common binary units so dividing by the sample
+    # size and interpolating the endpoints take only one final rounding.
+    ratios = [value.as_integer_ratio() for value in values]
+    denominator = max(divisor for _, divisor in ratios)
+    units = [numerator * (denominator // divisor) for numerator, divisor in ratios]
+    width = len(units)
     rng = random.Random(seed)
-    width = len(values)
-    means = [0.0] * n_boot
-    for boot_index in range(n_boot):
-        total = 0.0
-        for _ in range(width):
-            total += values[rng.randrange(width)]
-        means[boot_index] = total / width
-    return means
+    totals = sorted(sum(units[rng.randrange(width)] for _ in units) for _ in range(n_boot))
+    if method == "bca":
+        adjusted, fallback = _bca_percentiles(units, totals, denominator, tail, _TIE_EPS * scale)
+        if adjusted is None:
+            notes.append(f"BCa fell back to percentile: {fallback}.")
+        else:
+            low_prob, high_prob = adjusted
+    return (
+        linear_percentile(totals, low_prob, divisor=width * denominator),
+        linear_percentile(totals, high_prob, divisor=width * denominator),
+        notes,
+    )
 
 
 def _bca_percentiles(
     units: list[int],
     totals: list[int],
     denominator: int,
-    alpha: float,
+    tail: Fraction,
     tie_eps: float,
-) -> tuple[tuple[float, float] | None, str]:
+) -> tuple[tuple[Fraction | float, Fraction | float] | None, str]:
     n = len(units)
     if n < 3:
         return None, "n<3"
@@ -487,16 +472,19 @@ def _bca_percentiles(
         return None, "degenerate bias correction"
 
     acceleration = _jackknife_acceleration(units, total)
+    if proportion == 0.5 and acceleration == 0.0:
+        return (tail, 1 - tail), ""
+
     z0 = _norm_ppf(proportion)
-    z_lo = _norm_ppf(alpha / 2.0)
-    z_hi = _norm_ppf(1.0 - alpha / 2.0)
+    z_lo = _norm_ppf(float(tail))
+    z_hi = _norm_ppf(float(1 - tail))
     a1 = _bca_adjusted_alpha(z0, acceleration, z_lo)
     a2 = _bca_adjusted_alpha(z0, acceleration, z_hi)
     if a1 is None or a2 is None or a1 > a2:
         return None, "degenerate acceleration mapping"
     a1 = min(1.0, max(0.0, a1))
     a2 = min(1.0, max(0.0, a2))
-    return (100.0 * a1, 100.0 * a2), ""
+    return (a1, a2), ""
 
 
 def _jackknife_acceleration(units: list[int], total: int) -> float:

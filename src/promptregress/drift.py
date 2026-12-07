@@ -14,6 +14,7 @@ drift is 1. The embedder is the same family used by failure clustering:
 import math
 from collections.abc import Sequence
 from dataclasses import replace
+from statistics import mean
 
 from promptregress.cluster import Embedder
 from promptregress.models import Comparison, DriftCase, DriftSummary
@@ -87,19 +88,17 @@ def measure_drift(
                 drift=_pair_drift(embedder, row.baseline_output, row.candidate_output),
             )
         )
-    if rows:
-        mean_drift = math.fsum(item.drift for item in rows) / len(rows)
-        max_drift = max(item.drift for item in rows)
-    else:
-        mean_drift = 0.0
-        max_drift = 0.0
-    top = sorted(rows, key=lambda item: (-item.drift, item.case_id))[:_TOP]
+    return summarize_drift(rows, embedder_name)
+
+
+def summarize_drift(rows: list[DriftCase], embedder_name: str) -> DriftSummary:
+    """Derive the mean, maximum, and top five cases from the case rows."""
     return DriftSummary(
         embedder=embedder_name,
-        mean_drift=mean_drift,
-        max_drift=max_drift,
+        mean_drift=mean(item.drift for item in rows) if rows else 0.0,
+        max_drift=max((item.drift for item in rows), default=0.0),
         per_case=rows,
-        top=top,
+        top=sorted(rows, key=lambda item: (-item.drift, item.case_id))[:_TOP],
     )
 
 

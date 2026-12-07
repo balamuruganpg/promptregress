@@ -2,6 +2,7 @@
 
 import math
 from dataclasses import dataclass, field
+from decimal import Decimal
 from fractions import Fraction
 from statistics import mean
 from typing import Any, Literal
@@ -150,12 +151,14 @@ class CostEstimate:
     ``usd`` is ``None`` when the model is missing from the table and the run
     recorded tokens. Zero token counts are ``0.0`` even when the model is
     unknown. ``note`` explains an unknown model; it is ``None`` when the
-    estimate is a number.
+    estimate is a number. ``exact_usd`` carries the unrounded amount when
+    the usual JSON spelling of ``usd`` would lose digits.
     """
 
     model: str
     usd: float | None
     note: str | None = None
+    exact_usd: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -220,7 +223,7 @@ class RunResult:
         An empty run is ``0``. One case returns that case's latency.
         """
         latencies = sorted(result.latency_ms for result in self.results)
-        return linear_percentile(latencies, 95.0) if latencies else 0.0
+        return linear_percentile(latencies, Fraction(19, 20)) if latencies else 0.0
 
     @property
     def total_prompt_tokens(self) -> int:

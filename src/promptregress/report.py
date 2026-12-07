@@ -5,8 +5,10 @@ import json
 import math
 from collections import Counter
 from collections.abc import Sequence
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from promptregress.calibration import JUDGE_AGREEMENT_DEFINITION
 from promptregress.cluster import FailureCluster
@@ -78,6 +80,7 @@ def render_json(
         resolved,
         failure_clusters=failure_clusters,
         embedder=embedder,
+        exact_costs=True,
     )
     return _dumps_comparison(payload)
 
@@ -140,7 +143,7 @@ def write_run_json(result: RunResult, path: str | Path) -> None:
 
 def render_run_json(result: RunResult) -> str:
     """Return one run as indented JSON with a trailing newline."""
-    return json.dumps(run_to_dict(result), indent=2, allow_nan=False) + "\n"
+    return _dumps_report(run_to_dict(result, exact_costs=True), allow_nan=False) + "\n"
 
 
 def format_text(
@@ -715,17 +718,19 @@ def comparison_to_dict(
     *,
     failure_clusters: Sequence[FailureCluster] | None = None,
     embedder: str | None = None,
+    exact_costs: bool = False,
 ) -> dict[str, Any]:
     """JSON-ready mapping of a comparison and its gate verdict.
 
     ``failure_clustering`` is added only when ``failure_clusters`` is not
     ``None``. An empty list records that clustering ran and found no
     score regressions.
+    With ``exact_costs``, unrounded amounts can be Decimal values.
     """
     payload = {
         "suite_name": comparison.baseline.suite_name,
-        "baseline": run_to_dict(comparison.baseline),
-        "candidate": run_to_dict(comparison.candidate),
+        "baseline": run_to_dict(comparison.baseline, exact_costs=exact_costs),
+        "candidate": run_to_dict(comparison.candidate, exact_costs=exact_costs),
         "mean_diff": comparison.mean_diff,
         "ci_low": comparison.ci_low,
         "ci_high": comparison.ci_high,
@@ -761,7 +766,7 @@ def comparison_to_dict(
         ]
     if comparison.drift is not None:
         payload["drift"] = _drift_to_dict(comparison.drift)
-    cost_payload = _comparison_cost_dict(comparison)
+    cost_payload = _comparison_cost_dict(comparison, exact_costs=exact_costs)
     if cost_payload is not None:
         payload["cost"] = cost_payload
     if failure_clusters is not None:
@@ -772,8 +777,8 @@ def comparison_to_dict(
     return payload
 
 
-def run_to_dict(result: RunResult) -> dict[str, Any]:
-    """JSON-ready mapping of one run, including derived aggregates."""
+def run_to_dict(result: RunResult, *, exact_costs: bool = False) -> dict[str, Any]:
+    """Map a run to its report fields, optionally retaining Decimal costs."""
     payload: dict[str, Any] = {
         "suite_name": result.suite_name,
         "config_name": result.config_name,
@@ -790,7 +795,7 @@ def run_to_dict(result: RunResult) -> dict[str, Any]:
         "results": [_case_result_to_dict(item) for item in result.results],
     }
     if result.cost is not None:
-        payload["cost"] = _cost_to_dict(result.cost)
+        payload["cost"] = _cost_to_dict(result.cost, exact_costs=exact_costs)
     return payload
 
 
@@ -1795,12 +1800,30 @@ def _dumps_comparison(payload: dict[str, Any]) -> str:
     back as the floats :func:`promptregress.stats.compare_runs` stored.
     """
     try:
-        text = json.dumps(payload, indent=2, allow_nan=False)
+        text = _dumps_report(payload, allow_nan=False)
     except ValueError as exc:
         if _contains_nan(payload) or "Out of range float" not in str(exc):
             raise
-        text = json.dumps(payload, indent=2, allow_nan=True)
+        text = _dumps_report(payload, allow_nan=True)
     return text + "\n"
+
+
+def _dumps_report(payload: dict[str, Any], *, allow_nan: bool) -> str:
+    """Emit Decimal costs as JSON numbers with their original precision."""
+    amounts: dict[str, str] = {}
+
+    def encode_amount(value: object) -> str:
+        if not isinstance(value, Decimal) or not value.is_finite():
+            raise TypeError(f"Object of type {type(value).__name__} is not a finite JSON number")
+        # Random markers keep the replacement independent of report content.
+        marker = uuid4().hex
+        amounts[json.dumps(marker)] = str(value)
+        return marker
+
+    text = json.dumps(payload, indent=2, allow_nan=allow_nan, default=encode_amount)
+    for marker, amount in amounts.items():
+        text = text.replace(marker, amount)
+    return text
 
 
 def _contains_nan(value: object) -> bool:
@@ -1820,9 +1843,11 @@ def _write_text(path: str | Path, text: str) -> None:
     atomic_write_text(path, strip_unpaired_surrogates(text))
 
 
-def _fmt_usd(value: float | None) -> str:
+def _fmt_usd(value: Decimal | float | None) -> str:
     if value is None:
         return "unknown"
+    if isinstance(value, Decimal) and value and float(value) == 0.0:
+        return f"{value:.8g}"
     return f"{value:.8f}"
 
 
@@ -1844,26 +1869,31 @@ def _stability_to_dict(result: RunResult) -> dict[str, Any]:
     }
 
 
-def _cost_to_dict(estimate: CostEstimate) -> dict[str, Any]:
-    return {"model": estimate.model, "usd": estimate.usd, "note": estimate.note}
+def _cost_to_dict(estimate: CostEstimate, *, exact_costs: bool) -> dict[str, Any]:
+    usd = estimate.exact_usd if exact_costs and estimate.exact_usd is not None else estimate.usd
+    return {"model": estimate.model, "usd": usd, "note": estimate.note}
 
 
-def _comparison_cost_dict(comparison: Comparison) -> dict[str, Any] | None:
+def _comparison_cost_dict(comparison: Comparison, *, exact_costs: bool) -> dict[str, Any] | None:
     baseline = comparison.baseline.cost
     candidate = comparison.candidate.cost
     if baseline is None and candidate is None:
         return None
     if baseline is None or candidate is None:
         return {
-            "baseline": None if baseline is None else _cost_to_dict(baseline),
-            "candidate": None if candidate is None else _cost_to_dict(candidate),
+            "baseline": None
+            if baseline is None
+            else _cost_to_dict(baseline, exact_costs=exact_costs),
+            "candidate": None
+            if candidate is None
+            else _cost_to_dict(candidate, exact_costs=exact_costs),
             "delta_usd": None,
             "note": "cost was estimated for only one run",
         }
     delta, note = cost_delta(baseline, candidate)
     return {
-        "baseline": _cost_to_dict(baseline),
-        "candidate": _cost_to_dict(candidate),
+        "baseline": _cost_to_dict(baseline, exact_costs=exact_costs),
+        "candidate": _cost_to_dict(candidate, exact_costs=exact_costs),
         "delta_usd": delta,
         "note": note,
     }
@@ -1881,7 +1911,7 @@ def _drift_to_dict(summary: DriftSummary) -> dict[str, Any]:
 
 
 def _text_cost(comparison: Comparison) -> list[str]:
-    payload = _comparison_cost_dict(comparison)
+    payload = _comparison_cost_dict(comparison, exact_costs=True)
     if payload is None:
         return []
     baseline = payload["baseline"]
@@ -1933,7 +1963,7 @@ def _text_stability(comparison: Comparison) -> list[str]:
 
 
 def _markdown_cost(comparison: Comparison) -> list[str]:
-    payload = _comparison_cost_dict(comparison)
+    payload = _comparison_cost_dict(comparison, exact_costs=True)
     if payload is None:
         return []
     lines = [
@@ -2030,7 +2060,7 @@ def _markdown_stability(comparison: Comparison) -> list[str]:
 
 
 def _html_cost_section(comparison: Comparison) -> list[str]:
-    payload = _comparison_cost_dict(comparison)
+    payload = _comparison_cost_dict(comparison, exact_costs=True)
     if payload is None:
         return []
     lines = [

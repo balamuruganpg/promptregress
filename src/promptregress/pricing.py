@@ -15,6 +15,7 @@ an echo provider whose model is absent from the table. A bad file raises
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Context, Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -97,20 +98,24 @@ def estimate_cost(
     if price is None:
         return CostEstimate(model=model, usd=None, note=f"unknown model {model!r}")
     try:
-        usd = float(
-            (
-                prompt_tokens * Fraction(price.prompt_per_1k)
-                + completion_tokens * Fraction(price.completion_per_1k)
-            )
-            / 1000
-        )
+        amount = (
+            prompt_tokens * Fraction(price.prompt_per_1k)
+            + completion_tokens * Fraction(price.completion_per_1k)
+        ) / 1000
+        usd = float(amount)
     except (OverflowError, ValueError):
         return CostEstimate(
             model=model,
             usd=None,
             note=f"cost overflow for model {model!r}",
         )
-    return CostEstimate(model=model, usd=usd, note=None)
+    if amount == Fraction(str(usd)):
+        return CostEstimate(model=model, usd=usd)
+    # The denominator has only factors of 2 and 5. These bit lengths
+    # bound the digits needed for the terminating decimal.
+    context = Context(prec=abs(amount.numerator).bit_length() + amount.denominator.bit_length())
+    exact_usd = context.divide(Decimal(amount.numerator), Decimal(amount.denominator))
+    return CostEstimate(model=model, usd=usd, exact_usd=exact_usd)
 
 
 def cost_delta(baseline: CostEstimate, candidate: CostEstimate) -> tuple[float | None, str | None]:
@@ -200,7 +205,10 @@ def _price(path: Path, model: str, value: dict[str, Any], key: str) -> float:
             f"Malformed pricing file {path}: model {model!r} {key} "
             "must be a non-negative finite number"
         )
-    number = float(raw)
+    try:
+        number = float(raw)
+    except OverflowError:
+        number = math.inf
     if not math.isfinite(number) or number < 0:
         raise PricingError(
             f"Malformed pricing file {path}: model {model!r} {key} "

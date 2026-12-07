@@ -255,9 +255,16 @@ def _cost_reason(result: RunResult, max_cost_usd: float) -> str:
     places = _decision_places(usd, budget)
     shown = _usd_at(usd, places)
     limit = _usd_at(budget, places)
-    if not math.isfinite(usd) or usd < 0:
+    exact = estimate.exact_usd
+    if usd == 0.0 and exact:
+        shown = f"${exact:.6g}"
+    amount = usd if exact is None else exact
+    if not math.isfinite(usd) or (exact is not None and not exact.is_finite()) or amount < 0:
         return f"FAIL cost: cost is invalid ({shown}) (budget {limit})."
-    if usd > budget:
+    # Positive float budgets are inclusive at the binary64 estimate. A
+    # zero budget admits only an exactly zero cost.
+    at_positive_boundary = budget > 0.0 and usd == budget
+    if amount > budget and not at_positive_boundary:
         return f"FAIL cost: cost {shown} exceeds budget {limit}."
     return f"PASS cost: cost {shown} is within budget {limit}."
 

@@ -2213,6 +2213,8 @@ def _run_summary(result: RunResult) -> str:
 def _fmt_usd(estimate: CostEstimate) -> str:
     if estimate.usd is None:
         return "unknown"
+    if estimate.usd == 0.0 and estimate.exact_usd:
+        return f"{estimate.exact_usd:.8g}"
     return f"{estimate.usd:.8f}"
 
 

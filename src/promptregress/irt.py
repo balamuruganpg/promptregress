@@ -36,6 +36,7 @@ import random
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -113,6 +114,17 @@ class IRTResult:
     details: list[str] = field(default_factory=list)
 
 
+class _ReportFloat(float):
+    """A JSON float whose source digits are available to the cost loader."""
+
+    source: str
+
+    def __new__(cls, text: str) -> "_ReportFloat":
+        number = super().__new__(cls, text)
+        number.source = text
+        return number
+
+
 def load_run_report(path: str | Path) -> RunResult:
     """Load a run JSON file written by ``promptregress run``."""
     target = Path(path)
@@ -124,7 +136,7 @@ def load_run_report(path: str | Path) -> RunResult:
     except UnicodeError as exc:
         raise ValueError(f"{target}: not valid UTF-8: {exc}") from exc
     try:
-        payload = loads_strict_json(text)
+        payload = loads_strict_json(text, parse_float=_ReportFloat)
     except json.JSONDecodeError as exc:
         raise ValueError(f"{target}: invalid JSON: {exc.msg}") from exc
     except RecursionError as exc:
@@ -639,14 +651,22 @@ def _parse_cost(raw: object, label: str) -> CostEstimate | None:
     if not isinstance(model, str):
         raise ValueError(f"{label}: cost.model must be a string")
     usd_raw = raw.get("usd")
+    exact_usd = None
     if usd_raw is None:
         usd = None
     else:
         usd = _require_finite(usd_raw, f"{label}: cost.usd")
+        if isinstance(usd_raw, _ReportFloat):
+            try:
+                amount = Decimal(usd_raw.source)
+            except InvalidOperation as exc:
+                raise ValueError(f"{label}: cost.usd must be a finite number") from exc
+            if amount != Decimal(str(usd)):
+                exact_usd = amount
     note = raw.get("note")
     if note is not None and not isinstance(note, str):
         raise ValueError(f"{label}: cost.note must be a string or null")
-    return CostEstimate(model=model, usd=usd, note=note)
+    return CostEstimate(model=model, usd=usd, note=note, exact_usd=exact_usd)
 
 
 def _optional_count(item: dict[Any, Any], key: str, label: str, index: int) -> int:
