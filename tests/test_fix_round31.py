@@ -149,8 +149,14 @@ def test_exact_zero_bootstrap_bounds_are_not_significant() -> None:
 
 
 def test_positive_subfloat_cost_fails_zero_budget_and_round_trips(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The CLI emits documented ::error annotations on stderr under
+    # GITHUB_ACTIONS=true; the empty-stderr assertion below is only
+    # meaningful with annotations disabled (repo-wide convention).
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     pricing = tmp_path / "pricing.json"
     suite = tmp_path / "suite.json"
     output = tmp_path / "run.json"
