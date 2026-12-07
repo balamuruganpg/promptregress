@@ -200,17 +200,16 @@ def detect_changepoint(
     split_weight = change_index * after_n
     before_mean = before_total / (denominator * change_index)
     after_mean = (total - before_total) / (denominator * after_n)
+    gap_squared = gap_numerator**2
     try:
         mean_shift = -gap_numerator / (denominator * split_weight)
+        statistic = _sqrt_ratio(gap_squared, denominator**2 * split_weight * n)
     except OverflowError as exc:
         raise ValueError("change-point statistic is non-finite") from exc
-    statistic = math.sqrt(split_weight / n) * abs(mean_shift)
-    if not math.isfinite(statistic):
-        raise ValueError("change-point statistic is non-finite")
     p_value = _permutation_p_value(
         units,
         total,
-        gap_numerator**2,
+        gap_squared,
         split_weight,
         seed=seed_value,
         permutations=permutation_count,
@@ -230,6 +229,25 @@ def detect_changepoint(
         before_runs=refs[:change_index],
         after_runs=refs[change_index:],
     )
+
+
+def _sqrt_ratio(numerator: int, denominator: int) -> float:
+    """Round the square root of a positive ratio directly to binary64."""
+    # Locate the result's binade to determine its float spacing.
+    log_ratio = numerator.bit_length() - denominator.bit_length()
+    if (numerator << max(0, -log_ratio)) < (denominator << max(0, log_ratio)):
+        log_ratio -= 1
+    exponent = max(-1074, log_ratio // 2 - 52)
+    numerator <<= max(0, -2 * exponent)
+    denominator <<= max(0, 2 * exponent)
+
+    # Find the integer significand, then compare to the exact midpoint
+    # between it and its successor. Resolve exact ties toward even.
+    significand = math.isqrt(numerator // denominator)
+    midpoint_squared = denominator * (2 * significand + 1) ** 2
+    if 4 * numerator > midpoint_squared or (4 * numerator == midpoint_squared and significand % 2):
+        significand += 1
+    return math.ldexp(float(significand), exponent)
 
 
 def format_changepoint(report: ChangePointReport) -> str:

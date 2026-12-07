@@ -478,11 +478,15 @@ def _parse_drift(raw: object, target: Path) -> DriftSummary | None:
     embedder = raw.get("embedder")
     if not isinstance(embedder, str):
         raise ValueError(f"{target}: drift.embedder must be a string")
+    _finite(raw.get("mean_drift"), f"{target}: drift.mean_drift")
+    per_case = _drift_cases(raw.get("per_case"), f"{target}: drift.per_case")
+    # The gate uses the mean of the restored case evidence.
+    mean_drift = math.fsum(row.drift for row in per_case) / len(per_case) if per_case else 0.0
     return DriftSummary(
         embedder=embedder,
-        mean_drift=_finite(raw.get("mean_drift"), f"{target}: drift.mean_drift"),
+        mean_drift=mean_drift,
         max_drift=_finite(raw.get("max_drift"), f"{target}: drift.max_drift"),
-        per_case=_drift_cases(raw.get("per_case"), f"{target}: drift.per_case"),
+        per_case=per_case,
         top=_drift_cases(raw.get("top"), f"{target}: drift.top"),
     )
 
@@ -495,6 +499,8 @@ def _drift_cases(raw: object, label: str) -> list[DriftCase]:
         if not isinstance(item, dict) or not isinstance(item.get("case_id"), str):
             raise ValueError(f"{label}[{index}] must be an object with a string case_id")
         drift = _finite(item.get("drift"), f"{label}[{index}].drift")
+        if not 0.0 <= drift <= 2.0:
+            raise ValueError(f"{label}[{index}].drift must be in [0, 2]")
         rows.append(DriftCase(item["case_id"], drift))
     return rows
 

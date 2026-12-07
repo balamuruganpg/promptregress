@@ -2,6 +2,7 @@
 
 import math
 from dataclasses import dataclass, field
+from fractions import Fraction
 from statistics import mean
 from typing import Any, Literal
 
@@ -193,13 +194,22 @@ class RunResult:
 
     @property
     def total_latency_ms(self) -> float:
-        return sum(result.latency_ms for result in self.results)
+        latencies = [result.latency_ms for result in self.results]
+        try:
+            return math.fsum(latencies)
+        except OverflowError:
+            # An overflowing partial sum can still cancel with later cases.
+            total = sum(map(Fraction, latencies))
+            try:
+                return float(total)
+            except OverflowError:
+                return math.inf if total > 0 else -math.inf
 
     @property
     def mean_latency_ms(self) -> float:
         if not self.results:
             return 0.0
-        return self.total_latency_ms / len(self.results)
+        return float(mean(result.latency_ms for result in self.results))
 
     @property
     def p95_latency_ms(self) -> float:

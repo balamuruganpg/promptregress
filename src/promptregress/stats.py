@@ -363,8 +363,7 @@ def _score_summary(
     )
     if not diffs:
         return 0.0, low, high, notes
-    total = sum(diffs) if scale == 1.0 else math.fsum(diffs)
-    mean = total / len(diffs)
+    mean = sum(diffs) / len(diffs) if scale == 1.0 else exact_mean(diffs)
     # Roundoff can push the mean or interval endpoints outside the observed range.
     smallest, largest = min(diffs), max(diffs)
     mean, low, high = (min(largest, max(smallest, value)) / scale for value in (mean, low, high))
@@ -401,39 +400,26 @@ def _mean_confidence_interval(
     values = _finite_values(diffs, "diffs")
     if not values:
         return (0.0, 0.0, [])
-    scaled = scale != 1.0
-    exact_sum = not scaled and _diff_scale(max(map(abs, values))) != 1.0
-    means = _bootstrap_means(values, n_boot, seed, accurate_sum=scaled, exact_sum=exact_sum)
+    notes: list[str] = []
+    if method == "bca":
+        interval, fallback = _bca_interval(values, n_boot, seed, alpha_value, _TIE_EPS * scale)
+        if interval is not None:
+            return (*interval, notes)
+        notes.append(f"BCa fell back to percentile: {fallback}.")
+    exact = scale != 1.0 or _diff_scale(max(map(abs, values))) != 1.0
+    means = _bootstrap_means(values, n_boot, seed, exact=exact)
     means.sort()
     low_pct = 100.0 * (alpha_value / 2.0)
     high_pct = 100.0 * (1.0 - alpha_value / 2.0)
-    percentile = (_percentile(means, low_pct), _percentile(means, high_pct))
-    if method == "percentile":
-        return (percentile[0], percentile[1], [])
-    tie_eps = _TIE_EPS * scale
-    if exact_sum:
-        hat = exact_mean(values)
-    else:
-        hat = (math.fsum(values) if scaled else sum(values)) / len(values)
-    bca = _bca_interval(values, means, alpha_value, hat, tie_eps)
-    if bca is None:
-        return (percentile[0], percentile[1], [_bca_fallback_note(values, means, hat, tie_eps)])
-    return (bca[0], bca[1], [])
+    return (_percentile(means, low_pct), _percentile(means, high_pct), notes)
 
 
-def _bootstrap_means(
-    values: list[float], n_boot: int, seed: int, *, accurate_sum: bool, exact_sum: bool
-) -> list[float]:
+def _bootstrap_means(values: list[float], n_boot: int, seed: int, *, exact: bool) -> list[float]:
     rng = random.Random(seed)
     width = len(values)
-    if exact_sum:
+    if exact:
         return [
             exact_mean(values[rng.randrange(width)] for _ in range(width)) for _ in range(n_boot)
-        ]
-    if accurate_sum:
-        return [
-            math.fsum(values[rng.randrange(width)] for _ in range(width)) / width
-            for _ in range(n_boot)
         ]
     means = [0.0] * n_boot
     for boot_index in range(n_boot):
@@ -464,56 +450,70 @@ def _percentile(sorted_values: list[float], pct: float) -> float:
 
 def _bca_interval(
     values: list[float],
-    sorted_means: list[float],
+    n_boot: int,
+    seed: int,
     alpha: float,
-    hat: float,
     tie_eps: float,
-) -> tuple[float, float] | None:
+) -> tuple[tuple[float, float] | None, str]:
     n = len(values)
     if n < 3:
-        return None
-    if max(values) - min(values) <= tie_eps:
-        return None
-    acceleration = _jackknife_acceleration(values)
-    if acceleration is None:
-        return None
-    proportion = _bias_correction_proportion(sorted_means, hat, tie_eps)
+        return None, "n<3"
+
+    # Express the stored floats in common binary units. A common offset
+    # cancels from every resample comparison and jackknife deviation.
+    ratios = [value.as_integer_ratio() for value in values]
+    denominator = max(divisor for _, divisor in ratios)
+    units = [numerator * (denominator // divisor) for numerator, divisor in ratios]
+    tie_numerator, tie_divisor = tie_eps.as_integer_ratio()
+    tie_units = tie_numerator * denominator
+    if (max(units) - min(units)) * tie_divisor <= tie_units:
+        return None, "constant diffs"
+
+    total = sum(units)
+    rng = random.Random(seed)
+    totals = sorted(sum(units[rng.randrange(n)] for _ in range(n)) for _ in range(n_boot))
+    proportion = _bias_correction_proportion(totals, total, tie_units * n // tie_divisor)
     if proportion <= 0.0 or proportion >= 1.0:
-        return None
+        return None, "degenerate bias correction"
+
+    acceleration = _jackknife_acceleration(units, total)
     z0 = _norm_ppf(proportion)
     z_lo = _norm_ppf(alpha / 2.0)
     z_hi = _norm_ppf(1.0 - alpha / 2.0)
     a1 = _bca_adjusted_alpha(z0, acceleration, z_lo)
     a2 = _bca_adjusted_alpha(z0, acceleration, z_hi)
-    if a1 is None or a2 is None:
-        return None
+    if a1 is None or a2 is None or a1 > a2:
+        return None, "degenerate acceleration mapping"
     a1 = min(1.0, max(0.0, a1))
     a2 = min(1.0, max(0.0, a2))
-    if a1 > a2:
-        return None
-    low = _percentile(sorted_means, 100.0 * a1)
-    high = _percentile(sorted_means, 100.0 * a2)
-    if low > high:
-        return None
-    return (low, high)
+    interval = (
+        _resample_percentile(totals, n * denominator, 100.0 * a1),
+        _resample_percentile(totals, n * denominator, 100.0 * a2),
+    )
+    return interval, ""
 
 
-def _jackknife_acceleration(values: list[float]) -> float | None:
-    n = len(values)
-    if n < 3:
-        return None
-    scale = _diff_scale(max(map(abs, values)))
-    if scale != 1.0:
-        values = [value * scale for value in values]
-    total = sum(values)
-    jack = [(total - values[index]) / (n - 1) for index in range(n)]
-    jack_mean = sum(jack) / n
-    deviations = [jack_mean - item for item in jack]
-    sum_sq = sum(item * item for item in deviations)
-    if sum_sq <= 0.0:
-        return None
-    sum_cubed = sum(item * item * item for item in deviations)
-    return sum_cubed / (6.0 * math.pow(sum_sq, 1.5))
+def _resample_percentile(totals: list[int], denominator: int, pct: float) -> float:
+    """Interpolate the resample means before rounding back to floats."""
+    rank = (pct / 100.0) * (len(totals) - 1)
+    low = math.floor(rank)
+    high = math.ceil(rank)
+    numerator, divisor = (rank - low).as_integer_ratio()
+    return (totals[low] * divisor + (totals[high] - totals[low]) * numerator) / (
+        divisor * denominator
+    )
+
+
+def _jackknife_acceleration(units: list[int], total: int) -> float:
+    # For a mean, each jackknife deviation is proportional to x_i - mean.
+    # The common factor cancels. Square the moment ratio before converting
+    # to float so very large integer moments cannot overflow.
+    n = len(units)
+    deviations = [n * item - total for item in units]
+    sum_sq = sum(item**2 for item in deviations)
+    sum_cubed = sum(item**3 for item in deviations)
+    magnitude = math.sqrt(sum_cubed**2 / sum_sq**3) / 6.0
+    return -magnitude if sum_cubed < 0 else magnitude
 
 
 def _bca_adjusted_alpha(z0: float, acceleration: float, z_crit: float) -> float | None:
@@ -527,24 +527,8 @@ def _bca_adjusted_alpha(z0: float, acceleration: float, z_crit: float) -> float 
     return adjusted
 
 
-def _bca_fallback_note(
-    values: list[float], sorted_means: list[float], hat: float, tie_eps: float
-) -> str:
-    n = len(values)
-    if n < 3:
-        return "BCa fell back to percentile: n<3."
-    if max(values) - min(values) <= tie_eps:
-        return "BCa fell back to percentile: constant diffs."
-    if _jackknife_acceleration(values) is None:
-        return "BCa fell back to percentile: degenerate jackknife."
-    proportion = _bias_correction_proportion(sorted_means, hat, tie_eps)
-    if proportion <= 0.0 or proportion >= 1.0:
-        return "BCa fell back to percentile: degenerate bias correction."
-    return "BCa fell back to percentile: degenerate acceleration mapping."
-
-
-def _bias_correction_proportion(sorted_means: list[float], hat: float, tie_eps: float) -> float:
-    """Share of bootstrap means below ``hat``, with a half-count on ties.
+def _bias_correction_proportion(totals: list[int], total: int, tie_eps: int) -> float:
+    """Share of resample totals below the observed total, with a half-count on ties.
 
     A raw ``#{θ* < θ̂} / B`` is pulled away from 1/2 when many replicates land
     on the sample mean, which is common for small discrete score diffs. Counting
@@ -552,13 +536,13 @@ def _bias_correction_proportion(sorted_means: list[float], hat: float, tie_eps: 
     """
     n_less = 0
     n_equal = 0
-    for mean in sorted_means:
-        delta = mean - hat
+    for sample_total in totals:
+        delta = sample_total - total
         if delta < -tie_eps:
             n_less += 1
         elif abs(delta) <= tie_eps:
             n_equal += 1
-    return (n_less + 0.5 * n_equal) / len(sorted_means)
+    return (n_less + 0.5 * n_equal) / len(totals)
 
 
 def _signed_rank_values(values: list[float]) -> list[float]:

@@ -39,7 +39,7 @@ from typing import Any, TypeGuard
 
 from promptregress.gate import _distinct_column_places, _fmt_at, _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
-from promptregress.loading import DuplicateJSONKeyError, loads_strict_json
+from promptregress.loading import DuplicateJSONKeyError, _strict_object_pairs, loads_strict_json
 from promptregress.models import Comparison, RunResult
 
 _SPARK = "▁▂▃▄▅▆▇█"
@@ -207,20 +207,40 @@ def load_history(
             continue
         if line.strip() == "":
             continue
+        integer_error = None
         try:
-            payload = loads_strict_json(line)
+            try:
+                payload = loads_strict_json(line)
+            except (json.JSONDecodeError, DuplicateJSONKeyError):
+                raise
+            except ValueError as exc:
+                integer_error = exc
+                # Only integer tokens become floats on retry, so infinity
+                # identifies an integer outside the float range. The boolean
+                # placeholders keep other numeric literals out of this check.
+                decoder = json.JSONDecoder(
+                    parse_int=float,
+                    parse_float=bool,
+                    parse_constant=bool,
+                    object_pairs_hook=_strict_object_pairs,
+                )
+                payload = decoder.decode(line)
         except RecursionError as exc:
             raise ValueError(f"{where}: invalid JSON: document is too deeply nested") from exc
         except DuplicateJSONKeyError as exc:
             raise ValueError(f"{where}: invalid JSON: {exc}") from exc
-        except ValueError as exc:
-            reason = exc.msg if isinstance(exc, json.JSONDecodeError) else str(exc)
+        except json.JSONDecodeError as exc:
+            reason = exc.msg if integer_error is None else str(integer_error)
             notes.append(f"{where}: invalid JSON ({reason})")
+            continue
+        if isinstance(payload, dict):
+            _reject_metric_overflow(payload, where, reparsed=integer_error is not None)
+        if integer_error is not None:
+            notes.append(f"{where}: invalid JSON ({integer_error})")
             continue
         if not isinstance(payload, dict):
             notes.append(f"{where}: row is not an object")
             continue
-        _reject_metric_overflow(payload, target, line_number)
         problem = _metrics_type_problem(payload)
         if problem is not None:
             notes.append(f"{where}: {problem}")
@@ -466,7 +486,7 @@ def _is_json_number(value: object) -> TypeGuard[int | float]:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _reject_metric_overflow(record: Mapping[str, Any], target: Path, line_number: int) -> None:
+def _reject_metric_overflow(record: Mapping[str, Any], where: str, *, reparsed: bool) -> None:
     """Raise when a numeric metric does not fit in a float."""
     metrics = record.get("metrics")
     if not isinstance(metrics, dict):
@@ -475,14 +495,14 @@ def _reject_metric_overflow(record: Mapping[str, Any], target: Path, line_number
         if field not in metrics:
             continue
         value = metrics[field]
+        if reparsed and isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"{where}: metrics.{field} must be a finite number")
         if not _is_json_number(value):
             continue
         try:
             float(value)
         except OverflowError as exc:
-            raise ValueError(
-                f"{target}:{line_number}: metrics.{field} must be a finite number"
-            ) from exc
+            raise ValueError(f"{where}: metrics.{field} must be a finite number") from exc
 
 
 def _metrics_type_problem(record: Mapping[str, Any]) -> str | None:

@@ -15,6 +15,7 @@ an echo provider whose model is absent from the table. A bad file raises
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -94,18 +95,14 @@ def estimate_cost(
     if price is None:
         return CostEstimate(model=model, usd=None, note=f"unknown model {model!r}")
     try:
-        usd = (prompt_tokens / 1000.0) * price.prompt_per_1k + (
-            completion_tokens / 1000.0
-        ) * price.completion_per_1k
-    except OverflowError:
-        # Token totals past the float range (custom provider / edited report)
-        # must not crash ``--pricing``; treat as unknown so a cost budget fails.
-        return CostEstimate(
-            model=model,
-            usd=None,
-            note=f"cost overflow for model {model!r}",
+        usd = float(
+            (
+                prompt_tokens * Fraction(price.prompt_per_1k)
+                + completion_tokens * Fraction(price.completion_per_1k)
+            )
+            / 1000
         )
-    if not math.isfinite(usd):
+    except (OverflowError, ValueError):
         return CostEstimate(
             model=model,
             usd=None,

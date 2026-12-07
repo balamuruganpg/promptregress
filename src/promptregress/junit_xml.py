@@ -79,6 +79,7 @@ import tempfile
 import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, suppress
+from fractions import Fraction
 from glob import escape
 from io import BytesIO
 from pathlib import Path
@@ -942,8 +943,16 @@ def _xml_text(value: object) -> str:
 def _suite_element(run: RunResult, notes: Mapping[str, str]) -> Element:
     failures = sum(1 for result in run.results if not result.passed)
     case_times = [_seconds(result.latency_ms) for result in run.results]
+    # Keep integer and float latencies exact until after summing and
+    # converting units. Tiny positive floats can add up even when their
+    # individual times underflow. Out-of-range integer times are clamped.
+    total_ms = Fraction()
+    for result, seconds in zip(run.results, case_times, strict=True):
+        latency = result.latency_ms
+        if seconds > 0.0 or 0.0 < latency < 1.0:
+            total_ms += Fraction(latency)
     try:
-        total_time = math.fsum(case_times)
+        total_time = float(total_ms / 1000)
     except OverflowError:
         total_time = 0.0
     suite = Element(

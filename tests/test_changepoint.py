@@ -126,8 +126,7 @@ def test_tie_keeps_the_smallest_index() -> None:
     scores = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
     report = detect_changepoint(_rows(scores), permutations=10)
     assert report.change_index == 1
-    weight = math.sqrt((1 * 7) / 8)
-    assert report.statistic == weight * (6.0 / 7)
+    assert report.statistic == math.sqrt(9.0 / 14)
     assert report.before_mean == 1.0
     assert report.after_mean == 1.0 / 7
     assert report.mean_shift == -6.0 / 7
