@@ -2,6 +2,7 @@
 
 import math
 import random
+from fractions import Fraction
 
 import pytest
 
@@ -49,10 +50,8 @@ def test_bootstrap_matches_manual_percentile() -> None:
         rank = (pct / 100.0) * (len(means) - 1)
         low = math.floor(rank)
         high = math.ceil(rank)
-        if low == high:
-            return means[low]
-        weight = rank - low
-        return means[low] * (1.0 - weight) + means[high] * weight
+        weight = Fraction(rank - low)
+        return float(Fraction(means[low]) * (1 - weight) + Fraction(means[high]) * weight)
 
     low, high = paired_bootstrap_ci(diffs, n_boot=n_boot, seed=seed, alpha=alpha)
     assert low == percentile(2.5)

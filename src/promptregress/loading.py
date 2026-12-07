@@ -364,7 +364,7 @@ def _strict_object_pairs(pairs: list[tuple[Any, Any]]) -> dict[Any, Any]:
     return mapping
 
 
-def loads_strict_json(text: str, *, parse_float: Callable[[str], float] = float) -> Any:
+def loads_strict_json(text: str, *, parse_float: Callable[[str], object] = float) -> Any:
     """Parse JSON, rejecting a repeated object key instead of keeping the last."""
     return json.loads(text, object_pairs_hook=_strict_object_pairs, parse_float=parse_float)
 

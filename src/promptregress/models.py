@@ -6,6 +6,8 @@ from fractions import Fraction
 from statistics import mean
 from typing import Any, Literal
 
+from promptregress._numeric import linear_percentile
+
 Outcome = Literal["win", "loss", "tie"]
 PairwiseSide = Literal["baseline", "candidate", "tie"]
 
@@ -217,7 +219,8 @@ class RunResult:
 
         An empty run is ``0``. One case returns that case's latency.
         """
-        return _linear_percentile([result.latency_ms for result in self.results], 95.0)
+        latencies = sorted(result.latency_ms for result in self.results)
+        return linear_percentile(latencies, 95.0) if latencies else 0.0
 
     @property
     def total_prompt_tokens(self) -> int:
@@ -451,23 +454,3 @@ class Comparison:
     judge_agreement: tuple[JudgeAgreement, ...] = ()
     n_boot: int = DEFAULT_BOOTSTRAP_RESAMPLES
     seed: int = DEFAULT_BOOTSTRAP_SEED
-
-
-def _linear_percentile(values: list[float], pct: float) -> float:
-    """Linear-interpolation percentile. Empty input returns ``0``.
-
-    Rank is ``pct/100 * (n - 1)``, the same rule as the bootstrap percentile
-    in :mod:`promptregress.stats`. ``pct`` is in ``[0, 100]``.
-    """
-    if not values:
-        return 0.0
-    ordered = sorted(values)
-    if len(ordered) == 1:
-        return ordered[0]
-    rank = (pct / 100.0) * (len(ordered) - 1)
-    low = math.floor(rank)
-    high = math.ceil(rank)
-    if low == high:
-        return ordered[low]
-    weight = rank - low
-    return ordered[low] * (1.0 - weight) + ordered[high] * weight

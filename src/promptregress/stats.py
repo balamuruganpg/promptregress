@@ -4,9 +4,11 @@ import math
 import random
 from collections import Counter, defaultdict
 from collections.abc import Sequence
+from fractions import Fraction
 from statistics import mean as exact_mean
 from statistics import variance as sample_variance
 
+from promptregress._numeric import fraction_to_float, linear_percentile
 from promptregress.calibration import judge_agreement_for_run
 from promptregress.models import (
     DEFAULT_BOOTSTRAP_RESAMPLES,
@@ -54,7 +56,7 @@ def paired_bootstrap_ci(
     interval. An empty ``diffs`` returns ``(0.0, 0.0)``.
     """
     low, high, _notes = _mean_confidence_interval(
-        diffs, n_boot=n_boot, seed=seed, alpha=alpha, method=method
+        _finite_values(diffs, "diffs"), n_boot=n_boot, seed=seed, alpha=alpha, method=method
     )
     return (low, high)
 
@@ -232,10 +234,10 @@ def compare_runs(
     already the mean of the judges. The agreement summary does not change
     the diffs or the gate.
 
-    For very large finite scores, the statistics use differences in common
-    scaled units. Mean and interval endpoints are converted back to score
-    units. An out-of-range result in score units, including a row's raw
-    difference, is represented by signed infinity.
+    For very large finite scores, the hypothesis tests use scaled differences.
+    If a paired difference overflows, the mean and interval use exact
+    differences of the original scores. An out-of-range result in score
+    units, including a row's raw difference, is represented by signed infinity.
     """
     if ci_method not in _CI_METHODS:
         raise ValueError("ci_method must be 'percentile' or 'bca'")
@@ -278,13 +280,13 @@ def compare_runs(
             )
         )
     diffs, scale = _comparison_diffs(rows)
+    test_diffs = _finite_values(diffs, "diffs")
     mean_diff, ci_low, ci_high, details = _score_summary(
-        diffs, scale, n_boot=n_boot, seed=seed, alpha=alpha, method=ci_method
+        rows, diffs, scale, n_boot=n_boot, seed=seed, alpha=alpha, method=ci_method
     )
     discordant_b = sum(1 for row in rows if row.baseline_passed and not row.candidate_passed)
     discordant_c = sum(1 for row in rows if row.candidate_passed and not row.baseline_passed)
     wins, losses, ties = _outcome_counts(rows)
-    test_diffs = _finite_values(diffs, "diffs")
     # Pairing already applied the tie band in the original score units.
     wilcoxon_stat, wilcoxon_p = _wilcoxon_nonzero([diff for diff in test_diffs if diff != 0.0])
     mean, variance = _paired_moments(test_diffs, scaled=scale != 1.0)
@@ -356,8 +358,31 @@ def _scaled_finite_diffs(diffs: Sequence[float]) -> tuple[list[float], float]:
 
 
 def _score_summary(
-    diffs: list[float], scale: float, n_boot: int, seed: int, alpha: float, method: str
+    rows: Sequence[PairedRow],
+    diffs: list[float],
+    scale: float,
+    n_boot: int,
+    seed: int,
+    alpha: float,
+    method: str,
 ) -> tuple[float, float, float, list[str]]:
+    if scale != 1.0 and any(math.isinf(row.diff) for row in rows):
+        # Subtracting even in scaled floats can erase the residual between
+        # opposite oversized differences. Keep the original scores exact.
+        exact_diffs = sorted(
+            (
+                Fraction(row.candidate_score) - Fraction(row.baseline_score)
+                if row.diff != 0.0
+                else Fraction(0)
+                for row in rows
+            ),
+            reverse=True,
+        )
+        low, high, notes = _mean_confidence_interval(
+            exact_diffs, n_boot=n_boot, seed=seed, alpha=alpha, method=method
+        )
+        return fraction_to_float(exact_mean(exact_diffs)), low, high, notes
+
     low, high, notes = _mean_confidence_interval(
         diffs, n_boot=n_boot, seed=seed, alpha=alpha, method=method, scale=scale
     )
@@ -380,7 +405,7 @@ def _judge_agreements(baseline: RunResult, candidate: RunResult) -> tuple[JudgeA
 
 
 def _mean_confidence_interval(
-    diffs: Sequence[float],
+    values: list[float] | list[Fraction],
     n_boot: int,
     seed: int,
     alpha: float,
@@ -397,30 +422,40 @@ def _mean_confidence_interval(
         raise ValueError("alpha must be in [0, 1)")
     if method not in _CI_METHODS:
         raise ValueError("method must be 'percentile' or 'bca'")
-    values = _finite_values(diffs, "diffs")
     if not values:
         return (0.0, 0.0, [])
     notes: list[str] = []
-    if method == "bca":
-        interval, fallback = _bca_interval(values, n_boot, seed, alpha_value, _TIE_EPS * scale)
-        if interval is not None:
-            return (*interval, notes)
-        notes.append(f"BCa fell back to percentile: {fallback}.")
-    exact = scale != 1.0 or _diff_scale(max(map(abs, values))) != 1.0
-    means = _bootstrap_means(values, n_boot, seed, exact=exact)
-    means.sort()
     low_pct = 100.0 * (alpha_value / 2.0)
     high_pct = 100.0 * (1.0 - alpha_value / 2.0)
-    return (_percentile(means, low_pct), _percentile(means, high_pct), notes)
+    if method == "bca" or scale != 1.0 or max(map(abs, values)) > 2.0**_DIFF_SCALE_EXPONENT:
+        # Express the floats or exact differences in common binary units.
+        ratios = [value.as_integer_ratio() for value in values]
+        denominator = max(divisor for _, divisor in ratios)
+        units = [numerator * (denominator // divisor) for numerator, divisor in ratios]
+        width = len(units)
+        rng = random.Random(seed)
+        totals = sorted(sum(units[rng.randrange(width)] for _ in units) for _ in range(n_boot))
+        if method == "bca":
+            adjusted, fallback = _bca_percentiles(
+                units, totals, denominator, alpha_value, _TIE_EPS * scale
+            )
+            if adjusted is None:
+                notes.append(f"BCa fell back to percentile: {fallback}.")
+            else:
+                low_pct, high_pct = adjusted
+        return (
+            linear_percentile(totals, low_pct, divisor=width * denominator),
+            linear_percentile(totals, high_pct, divisor=width * denominator),
+            notes,
+        )
+
+    means = sorted(_bootstrap_means(list(map(float, values)), n_boot, seed))
+    return (linear_percentile(means, low_pct), linear_percentile(means, high_pct), notes)
 
 
-def _bootstrap_means(values: list[float], n_boot: int, seed: int, *, exact: bool) -> list[float]:
+def _bootstrap_means(values: list[float], n_boot: int, seed: int) -> list[float]:
     rng = random.Random(seed)
     width = len(values)
-    if exact:
-        return [
-            exact_mean(values[rng.randrange(width)] for _ in range(width)) for _ in range(n_boot)
-        ]
     means = [0.0] * n_boot
     for boot_index in range(n_boot):
         total = 0.0
@@ -430,48 +465,23 @@ def _bootstrap_means(values: list[float], n_boot: int, seed: int, *, exact: bool
     return means
 
 
-def _percentile(sorted_values: list[float], pct: float) -> float:
-    """Linear-interpolation percentile. ``pct`` is in ``[0, 100]``."""
-    if not sorted_values:
-        raise ValueError("percentile of an empty sample")
-    count = len(sorted_values)
-    if count == 1:
-        return sorted_values[0]
-    rank = (pct / 100.0) * (count - 1)
-    low_index = math.floor(rank)
-    high_index = math.ceil(rank)
-    low = sorted_values[low_index]
-    high = sorted_values[high_index]
-    if low == high:
-        return low
-    weight = rank - low_index
-    return low * (1.0 - weight) + high * weight
-
-
-def _bca_interval(
-    values: list[float],
-    n_boot: int,
-    seed: int,
+def _bca_percentiles(
+    units: list[int],
+    totals: list[int],
+    denominator: int,
     alpha: float,
     tie_eps: float,
 ) -> tuple[tuple[float, float] | None, str]:
-    n = len(values)
+    n = len(units)
     if n < 3:
         return None, "n<3"
 
-    # Express the stored floats in common binary units. A common offset
-    # cancels from every resample comparison and jackknife deviation.
-    ratios = [value.as_integer_ratio() for value in values]
-    denominator = max(divisor for _, divisor in ratios)
-    units = [numerator * (denominator // divisor) for numerator, divisor in ratios]
     tie_numerator, tie_divisor = tie_eps.as_integer_ratio()
     tie_units = tie_numerator * denominator
     if (max(units) - min(units)) * tie_divisor <= tie_units:
         return None, "constant diffs"
 
     total = sum(units)
-    rng = random.Random(seed)
-    totals = sorted(sum(units[rng.randrange(n)] for _ in range(n)) for _ in range(n_boot))
     proportion = _bias_correction_proportion(totals, total, tie_units * n // tie_divisor)
     if proportion <= 0.0 or proportion >= 1.0:
         return None, "degenerate bias correction"
@@ -486,22 +496,7 @@ def _bca_interval(
         return None, "degenerate acceleration mapping"
     a1 = min(1.0, max(0.0, a1))
     a2 = min(1.0, max(0.0, a2))
-    interval = (
-        _resample_percentile(totals, n * denominator, 100.0 * a1),
-        _resample_percentile(totals, n * denominator, 100.0 * a2),
-    )
-    return interval, ""
-
-
-def _resample_percentile(totals: list[int], denominator: int, pct: float) -> float:
-    """Interpolate the resample means before rounding back to floats."""
-    rank = (pct / 100.0) * (len(totals) - 1)
-    low = math.floor(rank)
-    high = math.ceil(rank)
-    numerator, divisor = (rank - low).as_integer_ratio()
-    return (totals[low] * divisor + (totals[high] - totals[low]) * numerator) / (
-        divisor * denominator
-    )
+    return (100.0 * a1, 100.0 * a2), ""
 
 
 def _jackknife_acceleration(units: list[int], total: int) -> float:
@@ -738,7 +733,7 @@ def _slice_summaries(
         group = grouped[tag]
         diffs, scale = _comparison_diffs(group)
         mean_diff, ci_low, ci_high, _notes = _score_summary(
-            diffs, scale, n_boot=n_boot, seed=seed, alpha=alpha, method=method
+            group, diffs, scale, n_boot=n_boot, seed=seed, alpha=alpha, method=method
         )
         wins, losses, ties = _outcome_counts(group)
         slices.append(

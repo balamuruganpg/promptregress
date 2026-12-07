@@ -464,13 +464,14 @@ def _comparison_from_payload(
     seed = payload.get("seed", DEFAULT_BOOTSTRAP_SEED)
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise ValueError(f"{target}: seed must be an integer")
+    drift = _parse_drift(payload.get("drift"), target, {row.case_id for row in baseline.results})
     comparison = compare_runs(
         baseline, candidate, n_boot=n_boot, seed=seed, alpha=alpha, ci_method=ci_method
     )
-    return replace(comparison, drift=_parse_drift(payload.get("drift"), target))
+    return replace(comparison, drift=drift)
 
 
-def _parse_drift(raw: object, target: Path) -> DriftSummary | None:
+def _parse_drift(raw: object, target: Path, paired_ids: set[str]) -> DriftSummary | None:
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -479,7 +480,10 @@ def _parse_drift(raw: object, target: Path) -> DriftSummary | None:
     if not isinstance(embedder, str):
         raise ValueError(f"{target}: drift.embedder must be a string")
     _finite(raw.get("mean_drift"), f"{target}: drift.mean_drift")
-    per_case = _drift_cases(raw.get("per_case"), f"{target}: drift.per_case")
+    label = f"{target}: drift.per_case"
+    per_case = _drift_cases(raw.get("per_case"), label)
+    if len(per_case) != len(paired_ids) or {row.case_id for row in per_case} != paired_ids:
+        raise ValueError(f"{label} must contain exactly one row for every paired case")
     # The gate uses the mean of the restored case evidence.
     mean_drift = math.fsum(row.drift for row in per_case) / len(per_case) if per_case else 0.0
     return DriftSummary(

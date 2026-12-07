@@ -21,8 +21,10 @@ from typing import Any
 
 import yaml
 
-from promptregress.loading import loads_strict_json, loads_strict_yaml, strip_utf8_bom_text
+from promptregress.loading import _StrictLoader, loads_strict_json, strip_utf8_bom_text
 from promptregress.models import CostEstimate, RunResult
+
+_UNDERFLOWED_RATE = object()
 
 
 class PricingError(ValueError):
@@ -42,9 +44,9 @@ def load_pricing(path: str | Path) -> dict[str, ModelPrice]:
 
     The document must be a mapping of model name to an object with
     ``prompt_per_1k`` and ``completion_per_1k``. Prices are non-negative
-    finite numbers. Zero is allowed. Booleans are rejected. Extra keys on
-    a model are ignored. An empty mapping is valid: every model with
-    tokens is then unknown.
+    finite numbers. Zero is allowed. A nonzero rate that rounds to zero
+    is rejected, as are booleans. Extra keys on a model are ignored. An
+    empty mapping is valid: every model with tokens is then unknown.
     """
     pricing_path = Path(path)
     if not pricing_path.is_file():
@@ -126,7 +128,7 @@ def cost_delta(baseline: CostEstimate, candidate: CostEstimate) -> tuple[float |
 
 def _load_json(path: Path, text: str) -> Any:
     try:
-        return loads_strict_json(text)
+        return loads_strict_json(text, parse_float=_parse_json_rate)
     except RecursionError as exc:
         raise PricingError(f"Malformed pricing file {path}: document is too deeply nested") from exc
     except ValueError as exc:
@@ -136,13 +138,33 @@ def _load_json(path: Path, text: str) -> Any:
 
 def _load_yaml(path: Path, text: str) -> Any:
     try:
-        return loads_strict_yaml(text)
+        return yaml.load(text, Loader=_PricingLoader)
     except RecursionError as exc:
         raise PricingError(f"Malformed pricing file {path}: document is too deeply nested") from exc
     except yaml.YAMLError as exc:
         raise PricingError(f"Malformed pricing file {path}: {exc}") from exc
     except ValueError as exc:
         raise PricingError(f"Malformed pricing file {path}: {exc}") from exc
+
+
+def _parse_json_rate(text: str) -> object:
+    return _check_rate_underflow(text, float(text))
+
+
+class _PricingLoader(_StrictLoader):
+    def construct_rate(self, node: yaml.ScalarNode) -> object:
+        number: float = self.construct_yaml_float(node)
+        return _check_rate_underflow(node.value, number)
+
+
+_PricingLoader.add_constructor("tag:yaml.org,2002:float", _PricingLoader.construct_rate)
+
+
+def _check_rate_underflow(text: str, number: float) -> object:
+    # Ignore the exponent when distinguishing a literal zero from underflow.
+    if number == 0.0 and any(digit in "123456789" for digit in text.lower().partition("e")[0]):
+        return _UNDERFLOWED_RATE
+    return number
 
 
 def _prices_from_mapping(path: Path, data: Any) -> dict[str, ModelPrice]:
@@ -171,6 +193,8 @@ def _price(path: Path, model: str, value: dict[str, Any], key: str) -> float:
     if key not in value:
         raise PricingError(f"Malformed pricing file {path}: model {model!r} is missing {key}")
     raw = value[key]
+    if raw is _UNDERFLOWED_RATE:
+        raise PricingError(f"Malformed pricing file {path}: model {model!r} {key} rounds to zero")
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         raise PricingError(
             f"Malformed pricing file {path}: model {model!r} {key} "
