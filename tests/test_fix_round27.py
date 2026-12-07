@@ -90,11 +90,16 @@ def test_changepoint_permutation_p_value_ignores_common_offset(
 
 @pytest.mark.parametrize(("candidate", "passed"), [("{input}", True), ("different", False)])
 def test_comparison_round_trip_preserves_drift_and_gate(
-    candidate: str, passed: bool, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    candidate: str,
+    passed: bool,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     suite = tmp_path / "suite.json"
     suite.write_text(SUITE_JSON, encoding="utf-8")
     path = tmp_path / "comparison.json"
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     assert main(
         [
             "compare",
