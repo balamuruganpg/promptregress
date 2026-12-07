@@ -97,9 +97,9 @@ def paired_ttest(diffs: Sequence[float]) -> tuple[float, float, float]:
     diffs that are identically zero return ``t = 0``, ``p = 1``; non-zero
     constant diffs return an infinite ``t`` and ``p = 0``.
     """
-    values = _finite_values(diffs, "diffs")
-    mean, variance = _paired_moments(values)
-    return _ttest_from_moments(len(values), mean, variance, _TIE_EPS)
+    values, scale = _scaled_finite_diffs(diffs)
+    mean, variance = _paired_moments(values, scaled=scale != 1.0)
+    return _ttest_from_moments(len(values), mean, variance, _TIE_EPS * scale)
 
 
 def _ttest_from_moments(
@@ -125,10 +125,7 @@ def cohens_dz(diffs: Sequence[float]) -> float:
     ``n < 2`` returns ``0.0``. Zero variance with a zero mean returns ``0.0``;
     a non-zero constant mean returns signed infinity.
     """
-    values = _finite_values(diffs, "diffs")
-    scale = _diff_scale(max(map(abs, values), default=0.0))
-    if scale != 1.0:
-        values = [value * scale for value in values]
+    values, scale = _scaled_finite_diffs(diffs)
     mean, variance = _paired_moments(values, scaled=scale != 1.0)
     return _dz_from_moments(mean, variance, _TIE_EPS * scale)
 
@@ -350,6 +347,14 @@ def _diff_scale(peak: float) -> float:
     return math.ldexp(1.0, _DIFF_SCALE_EXPONENT - exponent)
 
 
+def _scaled_finite_diffs(diffs: Sequence[float]) -> tuple[list[float], float]:
+    values = _finite_values(diffs, "diffs")
+    scale = _diff_scale(max(map(abs, values), default=0.0))
+    if scale != 1.0:
+        values = [value * scale for value in values]
+    return values, scale
+
+
 def _score_summary(
     diffs: list[float], scale: float, n_boot: int, seed: int, alpha: float, method: str
 ) -> tuple[float, float, float, list[str]]:
@@ -360,7 +365,10 @@ def _score_summary(
         return 0.0, low, high, notes
     total = sum(diffs) if scale == 1.0 else math.fsum(diffs)
     mean = total / len(diffs)
-    return mean / scale, low / scale, high / scale, notes
+    # Roundoff can push the mean or interval endpoints outside the observed range.
+    smallest, largest = min(diffs), max(diffs)
+    mean, low, high = (min(largest, max(smallest, value)) / scale for value in (mean, low, high))
+    return mean, low, high, notes
 
 
 def _judge_agreements(baseline: RunResult, candidate: RunResult) -> tuple[JudgeAgreement, ...]:

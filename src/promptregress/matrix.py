@@ -8,7 +8,7 @@ difference is 0 with a point interval. This is a ranking, not a gate.
 """
 
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -104,7 +104,7 @@ def load_matrix(path: str | Path) -> list[MatrixConfig]:
     except RecursionError as exc:
         raise MatrixError(f"{matrix_path}: invalid YAML: document is too deeply nested") from exc
     except YAMLIntegerError as exc:
-        field = _yaml_integer_field(exc.node, reversed(mapping_nodes.values()))
+        field = _yaml_integer_field(text, exc.node)
         where = f"{matrix_path}:{exc.node.start_mark.line + 1}"
         raise MatrixError(f"{where}: invalid YAML {field}: {exc.problem}") from exc
     except yaml.YAMLError as exc:
@@ -122,29 +122,35 @@ def load_matrix(path: str | Path) -> list[MatrixConfig]:
     return configs
 
 
-def _yaml_integer_field(node: yaml.Node, mappings: Iterable[yaml.MappingNode]) -> str:
-    for mapping in mappings:
-        for key, value in mapping.value:
-            if key is node:
-                return "mapping key"
-            if isinstance(key, yaml.ScalarNode) and _contains_yaml_scalar(value, node):
-                return f"field {key.value!r}"
-    return "integer"
-
-
-def _contains_yaml_scalar(value: yaml.Node, target: yaml.Node) -> bool:
-    # Deeper mappings have their own field names. Sequences retain the field
-    # name of their containing mapping, including when aliases form a cycle.
-    pending = [value]
+def _yaml_integer_field(text: str, target: yaml.Node) -> str:
+    # Compose the source again to include tagged collections and retain the
+    # original field locations when construction has flattened YAML merges.
+    root = yaml.compose(text, Loader=yaml.SafeLoader)
+    pending: list[tuple[yaml.Node, tuple[str, ...], bool]] = [(root, (), False)]
     seen: set[yaml.Node] = set()
     while pending:
-        node = pending.pop()
-        if node is target:
-            return True
-        if isinstance(node, yaml.SequenceNode) and node not in seen:
-            seen.add(node)
-            pending.extend(node.value)
-    return False
+        node, fields, is_key = pending.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        if isinstance(node, yaml.ScalarNode) and node.start_mark.index == target.start_mark.index:
+            if is_key:
+                return f"mapping key in field {'.'.join(fields)!r}" if fields else "mapping key"
+            if fields:
+                field = f"field {fields[-1]!r}"
+                return f"{field} in {'.'.join(fields[:-1])!r}" if len(fields) > 1 else field
+            return "integer"
+        if isinstance(node, yaml.SequenceNode):
+            pending.extend((item, fields, is_key) for item in reversed(node.value))
+        elif isinstance(node, yaml.MappingNode):
+            for key, value in reversed(node.value):
+                # Skip top-level config names in the field path.
+                value_fields = fields
+                if node is not root and isinstance(key, yaml.ScalarNode):
+                    value_fields += (key.value,)
+                pending.append((value, value_fields, False))
+                pending.append((key, fields, True))
+    return "integer"
 
 
 def run_matrix(
