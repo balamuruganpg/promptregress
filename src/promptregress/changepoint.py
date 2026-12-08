@@ -26,8 +26,9 @@ after segment is the rest. The CUSUM statistic at ``k`` is::
 ``change_index`` is the ``k`` that maximises ``C_k``. The smallest ``k``
 wins a tie. The split and permutation comparisons use exact squared
 statistics. The two segment means and their difference (``mean_shift``)
-are rounded for the stored report. Text formats the exact means when
-those rounded floats would hide the change. The reported statistic is
+are rounded for the stored report. Text formats the exact means when a
+stored-float rendering disagrees with its exact mean, and when those
+rounded floats would print as one number. The reported statistic is
 ``C`` at ``change_index``. It is not divided by the series
 standard deviation: that factor is the same for every permutation of these
 values, so it does not change the argmax or the p-value, and it is
@@ -68,6 +69,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from promptregress._numeric import format_fraction as _format_fraction
 from promptregress.gate import _fmt_pair, _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 
@@ -205,7 +207,8 @@ def detect_changepoint(
     exact_before_mean = Fraction(before_total, denominator * change_index)
     exact_after_mean = Fraction(total - before_total, denominator * after_n)
     # JSON keeps these rounded floats. Text uses the exact ratios above when
-    # the floats would print as the same number.
+    # a stored rendering disagrees with its exact mean, or the floats would
+    # print as the same number.
     before_mean = before_total / (denominator * change_index)
     after_mean = (total - before_total) / (denominator * after_n)
     gap_squared = gap_numerator**2
@@ -264,9 +267,10 @@ def format_changepoint(report: ChangePointReport) -> str:
     """Text report. Ends with a newline.
 
     Numbers use six decimals unless more are needed to show the change or
-    distinguish a nonzero statistic from zero. Segment means are formatted
-    from the exact averages when the stored floats would print as one number.
-    A run line lists only the identifier fields that record carries.
+    distinguish a nonzero statistic from zero. Segment means use the exact
+    averages when a stored-float rendering disagrees with its exact mean, and
+    when the stored floats would print as one number. A run line lists only
+    the identifier fields that record carries.
     """
     before_mean, after_mean = _format_segment_means(report)
     lines = [
@@ -323,11 +327,32 @@ def write_changepoint_json(payload: Mapping[str, object], path: str | Path) -> N
 
 
 def _format_segment_means(report: ChangePointReport) -> tuple[str, str]:
-    """Format the segment means, using exact ratios when the floats collide."""
+    """Format the segment means from the exact ratios when float text would mislead.
+
+    JSON keeps the stored floats. Text keeps their rendering when each one
+    matches its exact mean at that precision. It prints the exact means when
+    either rendering disagrees, and when the stored strings match while the
+    exact means do not.
+    """
     stored_before, stored_after = _fmt_pair(report.before_mean, report.after_mean)
-    if report.exact_before_mean == report.exact_after_mean or stored_before != stored_after:
+    exact_before = report.exact_before_mean
+    exact_after = report.exact_after_mean
+    stored_hides_shift = stored_before == stored_after and exact_before != exact_after
+    if (
+        not stored_hides_shift
+        and _matches_exact(stored_before, exact_before)
+        and _matches_exact(stored_after, exact_after)
+    ):
         return stored_before, stored_after
-    return _fmt_exact_pair(report.exact_before_mean, report.exact_after_mean)
+    return _fmt_exact_pair(exact_before, exact_after)
+
+
+def _matches_exact(stored: str, exact: Fraction) -> bool:
+    """True when ``stored`` is the half-even fixed-point form of ``exact``."""
+    dot = stored.rfind(".")
+    if dot < 0:
+        return False
+    return _format_fraction(exact, len(stored) - dot - 1) == stored
 
 
 def _fmt_exact_pair(left: Fraction, right: Fraction) -> tuple[str, str]:
@@ -338,20 +363,6 @@ def _fmt_exact_pair(left: Fraction, right: Fraction) -> tuple[str, str]:
         if left_text != right_text:
             return left_text, right_text
     return _format_fraction(left, 6), _format_fraction(right, 6)
-
-
-def _format_fraction(value: Fraction, places: int) -> str:
-    """Round an exact rational half-even to ``places`` digits after the point."""
-    sign = "-" if value < 0 else ""
-    magnitude = abs(value)
-    scale = 10**places
-    quotient, remainder = divmod(magnitude.numerator * scale, magnitude.denominator)
-    if remainder * 2 > magnitude.denominator or (
-        remainder * 2 == magnitude.denominator and quotient % 2 == 1
-    ):
-        quotient += 1
-    whole, frac = divmod(quotient, scale)
-    return f"{sign}{whole}.{frac:0{places}d}"
 
 
 def _best_split(units: Sequence[int], total: int) -> tuple[int, int]:

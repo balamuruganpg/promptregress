@@ -13,8 +13,9 @@ variants stay on the frontier. The comparison is exact. There is no
 Cost is the run's estimated USD (``cost.usd``). A missing ``cost`` object,
 or ``cost.usd`` of null, is a missing cost. Latency is the mean of per-case
 ``latency_ms``. Means of integer latencies are compared exactly, so adjacent
-integers stay distinct above ``2**53``; the reported mean is still the
-rounded float. An empty run contributes score 0 and latency 0, which is what
+integers stay distinct above ``2**53``. JSON keeps the rounded float mean.
+Text prints the exact mean when that float's six-decimal rendering disagrees
+with it. An empty run contributes score 0 and latency 0, which is what
 that aggregate already reports. A cache hit's 0 ms is a real latency, not a
 missing one.
 
@@ -58,6 +59,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from promptregress._numeric import format_fraction
 from promptregress.gate import _distinct_column_places
 from promptregress.history import is_history_record
 from promptregress.irt import _ReportFloat, run_from_dict
@@ -101,9 +103,10 @@ class VariantPoint:
     numeric cost. ``latency_ms`` is mean case latency. ``None`` means latency
     was not supplied. ``exact_latency_ms`` is that mean as a ratio of saved
     integer latencies, when every case latency is an integer. Dominance uses
-    it so adjacent integers above ``2**53`` do not collapse. ``source`` is
-    the file the point was loaded from, used in error text. Hand-built points
-    may leave it empty.
+    it so adjacent integers above ``2**53`` do not collapse. Text uses it when
+    the stored float's six-decimal rendering disagrees with that mean.
+    ``source`` is the file the point was loaded from, used in error text.
+    Hand-built points may leave it empty.
     """
 
     name: str
@@ -125,6 +128,7 @@ class ParetoRow:
     on_frontier: bool
     dominated_by: str | None
     exact_cost: Decimal | None = None
+    exact_latency_ms: Fraction | None = None
 
 
 @dataclass(frozen=True)
@@ -248,8 +252,9 @@ def format_pareto(report: ParetoReport) -> str:
 
     Score prints with at least 6 decimals and adds digits when two scores
     in the table would otherwise look the same. Latency prints with 6
-    decimals. Cost prints with 8, matching the other USD reports. A missing
-    axis prints as ``-``.
+    decimals, using the exact mean when that rendering of the stored float
+    disagrees with it. Cost prints with 8, matching the other USD reports.
+    A missing axis prints as ``-``.
     """
     omitted = "none" if not report.omitted else ",".join(report.omitted)
     header = ("variant", "score", "cost", "latency", "frontier", "dominated_by")
@@ -316,7 +321,7 @@ def _cells(row: ParetoRow, score_places: int) -> tuple[str, str, str, str, str, 
         row.name.replace("\n", " "),
         _format_number(row.score, score_places),
         _format_number(row.cost, 8),
-        _format_number(row.latency_ms, 6),
+        _format_latency(row),
         "yes" if row.on_frontier else "no",
         "-" if row.dominated_by is None else row.dominated_by.replace("\n", " "),
     )
@@ -328,6 +333,21 @@ def _format_number(value: float | None, digits: int) -> str:
     return f"{value:.{digits}f}"
 
 
+def _format_latency(row: ParetoRow) -> str:
+    """Six-decimal latency, using the exact mean when the stored float hides it.
+
+    JSON keeps ``latency_ms``. Score and cost stay on their own formatters.
+    """
+    stored = _format_number(row.latency_ms, 6)
+    exact = row.exact_latency_ms
+    if exact is None or row.latency_ms is None:
+        return stored
+    exact_text = format_fraction(exact, 6)
+    if exact_text != stored:
+        return exact_text
+    return stored
+
+
 def _row(point: VariantPoint, *, on: bool, dominated_by: str | None) -> ParetoRow:
     return ParetoRow(
         name=point.name,
@@ -337,6 +357,7 @@ def _row(point: VariantPoint, *, on: bool, dominated_by: str | None) -> ParetoRo
         on_frontier=on,
         dominated_by=dominated_by,
         exact_cost=point.cost if isinstance(point.cost, Decimal) else None,
+        exact_latency_ms=point.exact_latency_ms,
     )
 
 

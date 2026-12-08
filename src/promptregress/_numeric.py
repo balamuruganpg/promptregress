@@ -13,6 +13,20 @@ def fraction_to_float(value: Fraction) -> float:
         return math.inf if value > 0 else -math.inf
 
 
+def format_fraction(value: Fraction, places: int) -> str:
+    """Round an exact rational half-even to ``places`` digits after the point."""
+    sign = "-" if value < 0 else ""
+    magnitude = abs(value)
+    scale = 10**places
+    quotient, remainder = divmod(magnitude.numerator * scale, magnitude.denominator)
+    if remainder * 2 > magnitude.denominator or (
+        remainder * 2 == magnitude.denominator and quotient % 2 == 1
+    ):
+        quotient += 1
+    whole, frac = divmod(quotient, scale)
+    return f"{sign}{whole}.{frac:0{places}d}"
+
+
 def linear_percentile(
     ordered: Sequence[int | float], probability: Fraction | float, *, divisor: int | Fraction = 1
 ) -> float:
