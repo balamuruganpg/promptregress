@@ -480,7 +480,9 @@ def _bca_percentiles(
     if not tail:
         return None, "degenerate acceleration mapping"
     z0 = _STANDARD_NORMAL.inv_cdf(proportion)
-    z_lo = _STANDARD_NORMAL.inv_cdf(float(tail))
+    # Keep the nominal tail exact. float(tail) is subnormal for alpha near
+    # 1e-320, and that rounding can push a positive endpoint down to zero.
+    z_lo = _inverse_normal_cdf(tail)
     # Normal quantiles are symmetric, even when float(1 - tail) is 1.0.
     z_hi = -z_lo
     a1 = _bca_adjusted_alpha(z0, acceleration, z_lo)
@@ -488,6 +490,94 @@ def _bca_percentiles(
     if a1 is None or a2 is None or a1 > a2:
         return None, "degenerate acceleration mapping"
     return (a1, a2), ""
+
+
+def _inverse_normal_cdf(probability: Fraction) -> float:
+    """Standard-normal quantile of an exact probability in ``(0, 1)``.
+
+    A normal float has a full 53-bit significand, so it is passed to
+    ``NormalDist``. A subnormal float, or a probability that underflows to
+    zero, does not. Those tails stay exact: the logarithm is taken from the
+    rational value and the quantile is the AS 241 far-tail approximation.
+    """
+    approx = float(probability)
+    if approx != 0.0 and math.ldexp(abs(approx), 1022) >= 1.0:
+        return _STANDARD_NORMAL.inv_cdf(approx)
+    return _far_tail_normal_quantile(_ln_fraction(probability))
+
+
+def _ln_fraction(value: Fraction) -> float:
+    """Natural log of a positive rational.
+
+    The leading 53 bits determine the float logarithm. Discarding the rest
+    changes it by at most half an ulp, which is below the quantile spacing.
+    """
+    numerator, numerator_shift = _leading_significand(value.numerator)
+    denominator, denominator_shift = _leading_significand(value.denominator)
+    return math.log(numerator / denominator) + (numerator_shift - denominator_shift) * math.log(2.0)
+
+
+def _leading_significand(magnitude: int) -> tuple[float, int]:
+    bits = magnitude.bit_length()
+    shift = max(0, bits - 53)
+    return float(magnitude >> shift), shift
+
+
+def _far_tail_normal_quantile(log_probability: float) -> float:
+    """AS 241 lower-tail quantile from ``log(p)``, for ``sqrt(-log p) > 5``.
+
+    Wichura, M.J. (1988). Algorithm AS 241. Applied Statistics 37 (3).
+    Every subnormal probability is in this branch (``r`` is about 26 or more).
+    """
+    reduced = math.sqrt(-log_probability) - 5.0
+    if reduced < 0.0:
+        approx = math.exp(log_probability)
+        if 0.0 < approx < 1.0:
+            return _STANDARD_NORMAL.inv_cdf(approx)
+    # Hash sum: 47.52583_31754_92896_71629
+    num = (
+        (
+            (
+                (
+                    (
+                        (2.01033_43992_92288_13265e-7 * reduced + 2.71155_55687_43487_57815e-5)
+                        * reduced
+                        + 1.24266_09473_88078_43860e-3
+                    )
+                    * reduced
+                    + 2.65321_89526_57612_30930e-2
+                )
+                * reduced
+                + 2.96560_57182_85048_91230e-1
+            )
+            * reduced
+            + 1.78482_65399_17291_33580e0
+        )
+        * reduced
+        + 5.46378_49111_64114_36990e0
+    ) * reduced + 6.65790_46435_01103_77720e0
+    den = (
+        (
+            (
+                (
+                    (
+                        (2.04426_31033_89939_78564e-15 * reduced + 1.42151_17583_16445_88870e-7)
+                        * reduced
+                        + 1.84631_83175_10054_68180e-5
+                    )
+                    * reduced
+                    + 7.86869_13114_56132_59100e-4
+                )
+                * reduced
+                + 1.48753_61290_85061_48525e-2
+            )
+            * reduced
+            + 1.36929_88092_27358_05310e-1
+        )
+        * reduced
+        + 5.99832_20655_58879_37690e-1
+    ) * reduced + 1.0
+    return -(num / den)
 
 
 def _jackknife_acceleration(units: list[int], total: int) -> float:

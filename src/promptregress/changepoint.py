@@ -26,8 +26,9 @@ after segment is the rest. The CUSUM statistic at ``k`` is::
 ``change_index`` is the ``k`` that maximises ``C_k``. The smallest ``k``
 wins a tie. The split and permutation comparisons use exact squared
 statistics. The two segment means and their difference (``mean_shift``)
-are rounded for reporting. The reported statistic is ``C`` at
-``change_index``. It is not divided by the series
+are rounded for the stored report. Text formats the exact means when
+those rounded floats would hide the change. The reported statistic is
+``C`` at ``change_index``. It is not divided by the series
 standard deviation: that factor is the same for every permutation of these
 values, so it does not change the argmax or the p-value, and it is
 undefined when the series is constant.
@@ -63,6 +64,7 @@ import math
 import random
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -140,6 +142,8 @@ class ChangePointReport:
     skipped: int
     before_runs: tuple[RunRef, ...]
     after_runs: tuple[RunRef, ...]
+    exact_before_mean: Fraction
+    exact_after_mean: Fraction
     note: str = CHANGEPOINT_NOTE
 
     @property
@@ -198,6 +202,10 @@ def detect_changepoint(
     before_total = sum(units[:change_index])
     after_n = n - change_index
     split_weight = change_index * after_n
+    exact_before_mean = Fraction(before_total, denominator * change_index)
+    exact_after_mean = Fraction(total - before_total, denominator * after_n)
+    # JSON keeps these rounded floats. Text uses the exact ratios above when
+    # the floats would print as the same number.
     before_mean = before_total / (denominator * change_index)
     after_mean = (total - before_total) / (denominator * after_n)
     gap_squared = gap_numerator**2
@@ -228,6 +236,8 @@ def detect_changepoint(
         skipped=skipped,
         before_runs=refs[:change_index],
         after_runs=refs[change_index:],
+        exact_before_mean=exact_before_mean,
+        exact_after_mean=exact_after_mean,
     )
 
 
@@ -254,10 +264,11 @@ def format_changepoint(report: ChangePointReport) -> str:
     """Text report. Ends with a newline.
 
     Numbers use six decimals unless more are needed to show the change or
-    distinguish a nonzero statistic from zero.
+    distinguish a nonzero statistic from zero. Segment means are formatted
+    from the exact averages when the stored floats would print as one number.
     A run line lists only the identifier fields that record carries.
     """
-    before_mean, after_mean = _fmt_pair(report.before_mean, report.after_mean)
+    before_mean, after_mean = _format_segment_means(report)
     lines = [
         "changepoint",
         f"n={report.n}",
@@ -309,6 +320,38 @@ def write_changepoint_json(payload: Mapping[str, object], path: str | Path) -> N
     """
     text = json.dumps(payload, indent=2, allow_nan=False) + "\n"
     atomic_write_text(path, strip_unpaired_surrogates(text))
+
+
+def _format_segment_means(report: ChangePointReport) -> tuple[str, str]:
+    """Format the segment means, using exact ratios when the floats collide."""
+    stored_before, stored_after = _fmt_pair(report.before_mean, report.after_mean)
+    if report.exact_before_mean == report.exact_after_mean or stored_before != stored_after:
+        return stored_before, stored_after
+    return _fmt_exact_pair(report.exact_before_mean, report.exact_after_mean)
+
+
+def _fmt_exact_pair(left: Fraction, right: Fraction) -> tuple[str, str]:
+    """Decimal rendering of two different exact means at a shared precision."""
+    for places in range(6, 360):
+        left_text = _format_fraction(left, places)
+        right_text = _format_fraction(right, places)
+        if left_text != right_text:
+            return left_text, right_text
+    return _format_fraction(left, 6), _format_fraction(right, 6)
+
+
+def _format_fraction(value: Fraction, places: int) -> str:
+    """Round an exact rational half-even to ``places`` digits after the point."""
+    sign = "-" if value < 0 else ""
+    magnitude = abs(value)
+    scale = 10**places
+    quotient, remainder = divmod(magnitude.numerator * scale, magnitude.denominator)
+    if remainder * 2 > magnitude.denominator or (
+        remainder * 2 == magnitude.denominator and quotient % 2 == 1
+    ):
+        quotient += 1
+    whole, frac = divmod(quotient, scale)
+    return f"{sign}{whole}.{frac:0{places}d}"
 
 
 def _best_split(units: Sequence[int], total: int) -> tuple[int, int]:

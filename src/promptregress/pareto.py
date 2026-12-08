@@ -11,10 +11,12 @@ variants stay on the frontier. The comparison is exact. There is no
 ``1e-12`` tie band, unlike ``compare``.
 
 Cost is the run's estimated USD (``cost.usd``). A missing ``cost`` object,
-or ``cost.usd`` of null, is a missing cost. Latency is ``RunResult``'s mean
-of per-case ``latency_ms``. An empty run contributes score 0 and latency 0,
-which is what that aggregate already reports. A cache hit's 0 ms is a real
-latency, not a missing one.
+or ``cost.usd`` of null, is a missing cost. Latency is the mean of per-case
+``latency_ms``. Means of integer latencies are compared exactly, so adjacent
+integers stay distinct above ``2**53``; the reported mean is still the
+rounded float. An empty run contributes score 0 and latency 0, which is what
+that aggregate already reports. A cache hit's 0 ms is a real latency, not a
+missing one.
 
 When every variant is missing cost, or every variant is missing latency, the
 frontier uses the axes that remain and the report names the omitted axis.
@@ -97,8 +99,11 @@ class VariantPoint:
 
     ``cost`` is estimated USD. ``None`` means the run did not record a
     numeric cost. ``latency_ms`` is mean case latency. ``None`` means latency
-    was not supplied. ``source`` is the file the point was loaded from, used
-    in error text. Hand-built points may leave it empty.
+    was not supplied. ``exact_latency_ms`` is that mean as a ratio of saved
+    integer latencies, when every case latency is an integer. Dominance uses
+    it so adjacent integers above ``2**53`` do not collapse. ``source`` is
+    the file the point was loaded from, used in error text. Hand-built points
+    may leave it empty.
     """
 
     name: str
@@ -106,6 +111,7 @@ class VariantPoint:
     cost: float | Decimal | None = None
     latency_ms: float | None = None
     source: str = ""
+    exact_latency_ms: Fraction | None = None
 
 
 @dataclass(frozen=True)
@@ -200,6 +206,7 @@ def point_from_run(run: RunResult, *, source: str) -> VariantPoint:
             cost=cost,
             latency_ms=run.mean_latency_ms,
             source=source,
+            exact_latency_ms=_exact_integer_mean_latency(run),
         )
     )
 
@@ -356,6 +363,7 @@ def _validate(point: VariantPoint) -> VariantPoint:
         cost=cost,
         latency_ms=latency,
         source=point.source,
+        exact_latency_ms=point.exact_latency_ms,
     )
 
 
@@ -487,7 +495,7 @@ def _scaled_coordinates(
     return list(zip(*columns, strict=True))
 
 
-def _axis_value(point: VariantPoint, axis: str) -> float | Decimal:
+def _axis_value(point: VariantPoint, axis: str) -> float | Decimal | Fraction:
     if axis == _AXIS_SCORE:
         return point.score
     if axis == _AXIS_COST:
@@ -495,14 +503,30 @@ def _axis_value(point: VariantPoint, axis: str) -> float | Decimal:
             raise ValueError(f"variant {point.name!r}: missing cost")
         return point.cost if isinstance(point.cost, Decimal) else Decimal(str(point.cost))
     if axis == _AXIS_LATENCY:
+        if point.exact_latency_ms is not None:
+            return point.exact_latency_ms
         if point.latency_ms is None:
             raise ValueError(f"variant {point.name!r}: missing latency")
         return point.latency_ms
     raise ValueError(f"unknown axis {axis!r}")
 
 
+def _exact_integer_mean_latency(run: RunResult) -> Fraction | None:
+    """Exact mean of saved integer latencies, or ``None`` when any case is not an int.
+
+    ``RunResult.mean_latency_ms`` rounds each integer through binary64 first.
+    Above ``2**53`` that makes a faster run look tied with a slower one.
+    """
+    latencies = [result.latency_ms for result in run.results]
+    if not latencies or any(type(latency) is not int for latency in latencies):
+        return None
+    # int() keeps a saved integer above 2**53. float() would round it first.
+    total = sum(int(latency) for latency in latencies)
+    return Fraction(total, len(latencies))
+
+
 def _at_least_as_good(
-    left: float | Decimal, right: float | Decimal, *, maximize: bool
+    left: float | Decimal | Fraction, right: float | Decimal | Fraction, *, maximize: bool
 ) -> tuple[bool, bool]:
     if maximize:
         return left >= right, left > right
