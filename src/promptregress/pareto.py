@@ -62,7 +62,7 @@ from promptregress.irt import _ReportFloat, run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import loads_strict_json, strip_utf8_bom_text
 from promptregress.models import RunResult
-from promptregress.report import _pooled_config_names
+from promptregress.report import _dumps_report, _pooled_config_names
 
 PARETO_NOTE = (
     "A variant is dominated when another is at least as good on every axis "
@@ -118,6 +118,7 @@ class ParetoRow:
     latency_ms: float | None
     on_frontier: bool
     dominated_by: str | None
+    exact_cost: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -268,31 +269,35 @@ def format_pareto(report: ParetoReport) -> str:
     return strip_unpaired_surrogates("\n".join(lines) + "\n")
 
 
-def pareto_to_dict(report: ParetoReport) -> dict[str, object]:
-    """JSON-ready report. ``variants`` is the display order."""
+def pareto_to_dict(report: ParetoReport, *, exact_costs: bool = False) -> dict[str, object]:
+    """Map the report fields in display order, optionally retaining Decimal costs."""
     return {
         "n": len(report.rows),
         "axes": list(report.axes),
         "omitted": list(report.omitted),
         "note": report.note,
-        "variants": [_variant_dict(row) for row in report.rows],
+        "variants": [_variant_dict(row, exact_costs=exact_costs) for row in report.rows],
     }
+
+
+def render_pareto_json(payload: Mapping[str, object]) -> str:
+    """Render indented JSON, preserving Decimal costs as numbers."""
+    return strip_unpaired_surrogates(_dumps_report(dict(payload), allow_nan=False)) + "\n"
 
 
 def write_pareto_json(payload: Mapping[str, object], path: str | Path) -> None:
     """Write ``payload`` as indented JSON. Rejects NaN and Infinity."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(payload, indent=2, allow_nan=False) + "\n"
-    atomic_write_text(target, strip_unpaired_surrogates(text))
+    atomic_write_text(target, render_pareto_json(payload))
 
 
-def _variant_dict(row: ParetoRow) -> dict[str, object]:
+def _variant_dict(row: ParetoRow, *, exact_costs: bool) -> dict[str, object]:
     dominated = None if row.dominated_by is None else strip_unpaired_surrogates(row.dominated_by)
     return {
         "name": strip_unpaired_surrogates(row.name),
         "score": row.score,
-        "cost": row.cost,
+        "cost": row.exact_cost if exact_costs and row.exact_cost is not None else row.cost,
         "latency_ms": row.latency_ms,
         "on_frontier": row.on_frontier,
         "dominated_by": dominated,
@@ -324,6 +329,7 @@ def _row(point: VariantPoint, *, on: bool, dominated_by: str | None) -> ParetoRo
         latency_ms=point.latency_ms,
         on_frontier=on,
         dominated_by=dominated_by,
+        exact_cost=point.cost if isinstance(point.cost, Decimal) else None,
     )
 
 
@@ -424,90 +430,61 @@ def _closest_map(
     axes: Sequence[str],
     on_frontier: Sequence[bool],
 ) -> dict[str, str]:
-    scales = _scales(points, axes)
+    if all(on_frontier):
+        return {}
+    coordinates = _scaled_coordinates(points, axes)
     closest: dict[str, str] = {}
     for index, point in enumerate(points):
         if on_frontier[index]:
             continue
-        closest[point.name] = _closest_name(point, index, points, axes, scales)
+        closest[point.name] = _closest_name(index, points, axes, coordinates)
     return closest
 
 
 def _closest_name(
-    point: VariantPoint,
     index: int,
     points: Sequence[VariantPoint],
     axes: Sequence[str],
-    scales: Mapping[str, tuple[float | Decimal, float | Decimal]],
+    coordinates: Sequence[tuple[Fraction, ...]],
 ) -> str:
-    """Closest dominator. Equal distances break by name, ascending.
-
-    Distances compare with exact ``==``. Identical coordinates produce
-    identical IEEE values, so a tie is a tie and the name decides it.
-    """
-    best_name: str | None = None
-    best_distance: float | None = None
+    """Closest dominator by exact squared distance, with name breaking ties."""
+    point = points[index]
+    best: tuple[Fraction, str] | None = None
     for other_index, other in enumerate(points):
         if other_index == index:
             continue
         if not dominates(other, point, axes):
             continue
-        distance = _distance(point, other, axes, scales)
-        if best_name is None or best_distance is None:
-            best_name = other.name
-            best_distance = distance
-            continue
-        if distance < best_distance or (distance == best_distance and other.name < best_name):
-            best_name = other.name
-            best_distance = distance
-    if best_name is None:
+        distance = sum(
+            (
+                (a - b) ** 2
+                for a, b in zip(coordinates[index], coordinates[other_index], strict=True)
+            ),
+            Fraction(),
+        )
+        candidate = (distance, other.name)
+        if best is None or candidate < best:
+            best = candidate
+    if best is None:
         raise ValueError(f"variant {point.name!r} is dominated but no dominating variant was found")
-    return best_name
+    return best[1]
 
 
-def _scales(
+def _scaled_coordinates(
     points: Sequence[VariantPoint],
     axes: Sequence[str],
-) -> dict[str, tuple[float | Decimal, float | Decimal]]:
-    found: dict[str, tuple[float | Decimal, float | Decimal]] = {}
+) -> list[tuple[Fraction, ...]]:
+    # Work in rational units so spans and squared distances remain exact.
+    # Reflecting a minimized axis leaves the squared distance the same.
+    columns: list[list[Fraction]] = []
     for axis in axes:
-        values = [_oriented(point, axis) for point in points]
-        found[axis] = (min(values), max(values))
-    return found
-
-
-def _distance(
-    left: VariantPoint,
-    right: VariantPoint,
-    axes: Sequence[str],
-    scales: Mapping[str, tuple[float | Decimal, float | Decimal]],
-) -> float:
-    total = 0.0
-    for axis in axes:
-        delta = _coord(left, axis, scales) - _coord(right, axis, scales)
-        total += delta * delta
-    return math.sqrt(total)
-
-
-def _coord(
-    point: VariantPoint,
-    axis: str,
-    scales: Mapping[str, tuple[float | Decimal, float | Decimal]],
-) -> float:
-    low, high = scales[axis]
-    if high == low:
-        return 0.0
-    value = _oriented(point, axis)
-    if isinstance(value, Decimal):
-        return float((Fraction(value) - Fraction(low)) / (Fraction(high) - Fraction(low)))
-    return (value - float(low)) / (float(high) - float(low))
-
-
-def _oriented(point: VariantPoint, axis: str) -> float | Decimal:
-    value = _axis_value(point, axis)
-    if axis == _AXIS_SCORE:
-        return value
-    return value.copy_negate() if isinstance(value, Decimal) else -value
+        values = [_axis_value(point, axis) for point in points]
+        low, high = min(values), max(values)
+        if low != high:
+            origin = Fraction(low)
+            span = Fraction(high) - origin
+            columns.append([(Fraction(value) - origin) / span for value in values])
+    return list(zip(*columns, strict=True))
 
 
 def _axis_value(point: VariantPoint, axis: str) -> float | Decimal:

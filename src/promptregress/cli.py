@@ -92,6 +92,7 @@ from promptregress.pareto import (
     format_pareto,
     pareto_from_files,
     pareto_to_dict,
+    render_pareto_json,
     write_pareto_json,
 )
 from promptregress.power import (
@@ -1983,11 +1984,11 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
 def _cmd_pareto(args: argparse.Namespace) -> int:
     _guard_outputs([("--out", args.out)], [("the input reports", path) for path in args.reports])
     report = pareto_from_files([str(path) for path in args.reports])
-    payload = pareto_to_dict(report)
+    payload = pareto_to_dict(report, exact_costs=True)
     if args.out:
         write_pareto_json(payload, str(args.out))
     if args.json:
-        print(json.dumps(payload, indent=2, allow_nan=False))
+        print(render_pareto_json(payload), end="")
     else:
         print(format_pareto(report), end="")
     return 0

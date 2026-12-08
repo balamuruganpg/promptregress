@@ -169,7 +169,7 @@ def detect_changepoint(
     permutation_count = _permutations(permutations)
     if len(records) == 0:
         raise ValueError("empty history")
-    scored: list[tuple[float, RunRef]] = []
+    scored: list[tuple[int | float, RunRef]] = []
     skipped = 0
     for record_index, record in enumerate(records):
         if not isinstance(record, Mapping):
@@ -188,8 +188,8 @@ def detect_changepoint(
     if all(score == scores[0] for score in scores):
         raise ValueError("constant series: no variance to test")
 
-    # Binary floats have power-of-two denominators. Sum them in common
-    # integer units so even adjacent floats near the range limit stay distinct.
+    # Integers and binary floats have power-of-two denominators. Sum them in
+    # common integer units so adjacent values across the range stay distinct.
     ratios = [score.as_integer_ratio() for score in scores]
     denominator = max(divisor for _, divisor in ratios)
     units = [numerator * (denominator // divisor) for numerator, divisor in ratios]
@@ -355,7 +355,7 @@ def _permutation_p_value(
     return (exceed + 1) / (permutations + 1)
 
 
-def _score_of(record: Mapping[str, Any], record_index: int) -> float | None:
+def _score_of(record: Mapping[str, Any], record_index: int) -> int | float | None:
     """Return the finite mean, ``None`` when the row has no mean, or raise."""
     metrics = record.get("metrics")
     if not isinstance(metrics, Mapping) or "mean_score" not in metrics:
@@ -370,7 +370,7 @@ def _score_of(record: Mapping[str, Any], record_index: int) -> float | None:
         raise ValueError(f"{where}: mean_score must be a finite number") from exc
     if not math.isfinite(value):
         raise ValueError(f"{where}: mean_score is non-finite")
-    return value
+    return raw
 
 
 def _run_ref(record: Mapping[str, Any], *, index: int, record_index: int) -> RunRef:

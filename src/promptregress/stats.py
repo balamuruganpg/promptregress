@@ -428,8 +428,8 @@ def _mean_confidence_interval(
     notes: list[str] = []
     # Interpret the nominal alpha as a decimal setting and keep both tails exact.
     tail = Fraction(str(alpha_value)) / 2
-    low_prob: Fraction | float = tail
-    high_prob: Fraction | float = 1 - tail
+    low_prob = tail
+    high_prob = 1 - tail
     # Keep resample totals in common binary units so dividing by the sample
     # size and interpolating the endpoints take only one final rounding.
     ratios = [value.as_integer_ratio() for value in values]
@@ -458,7 +458,7 @@ def _bca_percentiles(
     denominator: int,
     tail: Fraction,
     tie_eps: float,
-) -> tuple[tuple[Fraction | float, Fraction | float] | None, str]:
+) -> tuple[tuple[Fraction, Fraction] | None, str]:
     n = len(units)
     if n < 3:
         return None, "n<3"
@@ -502,7 +502,7 @@ def _jackknife_acceleration(units: list[int], total: int) -> float:
     return -magnitude if sum_cubed < 0 else magnitude
 
 
-def _bca_adjusted_alpha(z0: float, acceleration: float, z_crit: float) -> Fraction | float | None:
+def _bca_adjusted_alpha(z0: float, acceleration: float, z_crit: float) -> Fraction | None:
     numer = z0 + z_crit
     denom = 1.0 - acceleration * numer
     if denom == 0.0 or not math.isfinite(denom):
@@ -510,10 +510,28 @@ def _bca_adjusted_alpha(z0: float, acceleration: float, z_crit: float) -> Fracti
     z = z0 + numer / denom
     if math.isnan(z):
         return None
-    # Retain the survival probability when the adjusted CDF is close to one.
-    if z > 0:
-        return 1 - Fraction(_norm_cdf(-z))
-    return _norm_cdf(z)
+    tail = _normal_tail_fraction(abs(z))
+    return 1 - tail if z > 0 else tail
+
+
+def _normal_tail_fraction(z: float) -> Fraction:
+    """Return the lower tail at -z for nonnegative z, before interpolation."""
+    if z < 37.0:
+        return Fraction(_norm_cdf(-z))
+
+    # Use the asymptotic Mills ratio before erfc loses precision in the
+    # subnormal range. At z >= 37 the omitted term is below float precision.
+    inverse_square = (1.0 / z) ** 2
+    term = correction = 1.0
+    for k in range(1, 8):
+        term *= -(2 * k - 1) * inverse_square
+        correction += term
+    log_tail = -0.5 * z * z - math.log(z) - 0.5 * math.log(2 * math.pi) + math.log(correction)
+
+    # Exponentiate a quarter of the log and restore the power in rational
+    # arithmetic. This retains tails whose interpolated endpoint can still
+    # be representable, even with the largest floats and resample counts.
+    return Fraction(math.exp(log_tail / 4.0)) ** 4
 
 
 def _bias_correction_proportion(totals: list[int], total: int, tie_eps: int) -> float:

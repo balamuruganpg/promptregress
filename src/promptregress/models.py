@@ -7,7 +7,7 @@ from fractions import Fraction
 from statistics import mean
 from typing import Any, Literal
 
-from promptregress._numeric import linear_percentile
+from promptregress._numeric import fraction_to_float, linear_percentile
 
 Outcome = Literal["win", "loss", "tie"]
 PairwiseSide = Literal["baseline", "candidate", "tie"]
@@ -208,14 +208,12 @@ class RunResult:
     def total_latency_ms(self) -> float:
         latencies = [result.latency_ms for result in self.results]
         try:
-            return math.fsum(latencies)
+            if not any(isinstance(latency, int) and abs(latency) > 2**53 for latency in latencies):
+                return math.fsum(latencies)
         except OverflowError:
             # An overflowing partial sum can still cancel with later cases.
-            total = sum(map(Fraction, latencies))
-            try:
-                return float(total)
-            except OverflowError:
-                return math.inf if total > 0 else -math.inf
+            pass
+        return fraction_to_float(sum(map(Fraction, latencies), Fraction()))
 
     @property
     def mean_latency_ms(self) -> float:
