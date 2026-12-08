@@ -14,12 +14,12 @@ def fraction_to_float(value: Fraction) -> float:
 
 
 def linear_percentile(
-    ordered: Sequence[int | float], probability: Fraction | float, *, divisor: int = 1
+    ordered: Sequence[int | float], probability: Fraction | float, *, divisor: int | Fraction = 1
 ) -> float:
     """Interpolate sorted values at rank ``probability * (n - 1)``.
 
-    Integer resample totals can share a divisor so their means need only
-    be rounded after interpolation.
+    Integer resample totals can share a divisor to restore the original
+    units and round once after interpolation.
     """
     rank = Fraction(probability) * (len(ordered) - 1)
     low_index, high_index = math.floor(rank), math.ceil(rank)

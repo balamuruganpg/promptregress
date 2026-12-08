@@ -160,6 +160,13 @@ class CostEstimate:
     note: str | None = None
     exact_usd: Decimal | None = None
 
+    @property
+    def decimal_usd(self) -> Decimal | None:
+        """Amount as written in a full report, including any extra precision."""
+        if self.usd is None:
+            return None
+        return self.exact_usd if self.exact_usd is not None else Decimal(str(self.usd))
+
 
 @dataclass(frozen=True)
 class RunResult:

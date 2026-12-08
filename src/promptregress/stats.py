@@ -5,6 +5,7 @@ import random
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from fractions import Fraction
+from statistics import NormalDist
 from statistics import mean as exact_mean
 from statistics import variance as sample_variance
 
@@ -26,6 +27,7 @@ _TIE_EPS = 1e-12
 _DIFF_SCALE_EXPONENT = 256
 _WILCOXON_EXACT_MAX_N = 20
 _CI_METHODS = {"percentile", "bca"}
+_STANDARD_NORMAL = NormalDist()
 _EFFECT_SMALL = 0.2
 _EFFECT_MEDIUM = 0.5
 _EFFECT_LARGE = 0.8
@@ -389,10 +391,9 @@ def _score_summary(
     if not diffs:
         return 0.0, low, high, notes
     mean = sum(diffs) / len(diffs) if scale == 1.0 else exact_mean(diffs)
-    # Roundoff can push the mean or interval endpoints outside the observed range.
+    # The mean can round outside the observed range.
     smallest, largest = min(diffs), max(diffs)
-    mean, low, high = (min(largest, max(smallest, value)) / scale for value in (mean, low, high))
-    return mean, low, high, notes
+    return min(largest, max(smallest, mean)) / scale, low, high, notes
 
 
 def _judge_agreements(baseline: RunResult, candidate: RunResult) -> tuple[JudgeAgreement, ...]:
@@ -443,9 +444,10 @@ def _mean_confidence_interval(
             notes.append(f"BCa fell back to percentile: {fallback}.")
         else:
             low_prob, high_prob = adjusted
+    divisor = width * denominator * Fraction(scale)
     return (
-        linear_percentile(totals, low_prob, divisor=width * denominator),
-        linear_percentile(totals, high_prob, divisor=width * denominator),
+        linear_percentile(totals, low_prob, divisor=divisor),
+        linear_percentile(totals, high_prob, divisor=divisor),
         notes,
     )
 
@@ -475,15 +477,16 @@ def _bca_percentiles(
     if proportion == 0.5 and acceleration == 0.0:
         return (tail, 1 - tail), ""
 
-    z0 = _norm_ppf(proportion)
-    z_lo = _norm_ppf(float(tail))
-    z_hi = _norm_ppf(float(1 - tail))
+    if not tail:
+        return None, "degenerate acceleration mapping"
+    z0 = _STANDARD_NORMAL.inv_cdf(proportion)
+    z_lo = _STANDARD_NORMAL.inv_cdf(float(tail))
+    # Normal quantiles are symmetric, even when float(1 - tail) is 1.0.
+    z_hi = -z_lo
     a1 = _bca_adjusted_alpha(z0, acceleration, z_lo)
     a2 = _bca_adjusted_alpha(z0, acceleration, z_hi)
     if a1 is None or a2 is None or a1 > a2:
         return None, "degenerate acceleration mapping"
-    a1 = min(1.0, max(0.0, a1))
-    a2 = min(1.0, max(0.0, a2))
     return (a1, a2), ""
 
 
@@ -499,15 +502,18 @@ def _jackknife_acceleration(units: list[int], total: int) -> float:
     return -magnitude if sum_cubed < 0 else magnitude
 
 
-def _bca_adjusted_alpha(z0: float, acceleration: float, z_crit: float) -> float | None:
+def _bca_adjusted_alpha(z0: float, acceleration: float, z_crit: float) -> Fraction | float | None:
     numer = z0 + z_crit
     denom = 1.0 - acceleration * numer
     if denom == 0.0 or not math.isfinite(denom):
         return None
-    adjusted = _norm_cdf(z0 + numer / denom)
-    if not math.isfinite(adjusted):
+    z = z0 + numer / denom
+    if math.isnan(z):
         return None
-    return adjusted
+    # Retain the survival probability when the adjusted CDF is close to one.
+    if z > 0:
+        return 1 - Fraction(_norm_cdf(-z))
+    return _norm_cdf(z)
 
 
 def _bias_correction_proportion(totals: list[int], total: int, tie_eps: int) -> float:
@@ -652,22 +658,6 @@ def _betacf(a: float, b: float, x: float, max_iter: int = 200, epsilon: float = 
 
 def _norm_cdf(z: float) -> float:
     return 0.5 * math.erfc(-z / math.sqrt(2.0))
-
-
-def _norm_ppf(p: float) -> float:
-    if p <= 0.0:
-        return -math.inf
-    if p >= 1.0:
-        return math.inf
-    lo = -20.0
-    hi = 20.0
-    for _ in range(80):
-        mid = 0.5 * (lo + hi)
-        if _norm_cdf(mid) < p:
-            lo = mid
-        else:
-            hi = mid
-    return 0.5 * (lo + hi)
 
 
 def _finite_values(diffs: Sequence[float], label: str) -> list[float]:

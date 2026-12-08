@@ -3,6 +3,7 @@
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 
 from promptregress.models import Comparison, RunResult
 
@@ -26,7 +27,7 @@ class GateRule:
     min_candidate_pass_rate: float = 0.0
     require_significant: bool = False
     max_mean_drift: float | None = None
-    max_cost_usd: float | None = None
+    max_cost_usd: float | Decimal | None = None
     max_p95_latency_ms: float | None = None
 
 
@@ -45,7 +46,7 @@ def evaluate_gate(
     require_significant: bool = False,
     *,
     max_mean_drift: float | None = None,
-    max_cost_usd: float | None = None,
+    max_cost_usd: float | Decimal | None = None,
     max_p95_latency_ms: float | None = None,
     rule: GateRule | None = None,
 ) -> GateVerdict:
@@ -173,7 +174,7 @@ def evaluate_gate(
 def evaluate_run_budgets(
     result: RunResult,
     *,
-    max_cost_usd: float | None = None,
+    max_cost_usd: float | Decimal | None = None,
     max_p95_latency_ms: float | None = None,
 ) -> GateVerdict:
     """Cost and latency checks for a single run.
@@ -194,7 +195,7 @@ def evaluate_run_budgets(
 def budget_reasons(
     result: RunResult,
     *,
-    max_cost_usd: float | None,
+    max_cost_usd: float | Decimal | None,
     max_p95_latency_ms: float | None,
 ) -> list[str]:
     """Reasons for the cost and latency budgets that are set.
@@ -239,8 +240,16 @@ def _drift_reason(comparison: Comparison, max_mean_drift: float) -> str:
     return f"PASS drift: mean drift is within max_mean_drift ({detail})."
 
 
-def _cost_reason(result: RunResult, max_cost_usd: float) -> str:
-    budget = _budget_number(max_cost_usd, "max_cost_usd")
+def _cost_reason(result: RunResult, max_cost_usd: float | Decimal) -> str:
+    if isinstance(max_cost_usd, Decimal):
+        exact_budget = max_cost_usd
+        if not exact_budget.is_finite():
+            raise ValueError("max_cost_usd must be a finite number")
+        budget = _budget_number(float(exact_budget), "max_cost_usd")
+    else:
+        exact_budget = None
+        budget = _budget_number(max_cost_usd, "max_cost_usd")
+    tiny_limit = f"${exact_budget:.6g}" if budget == 0.0 and exact_budget else None
     estimate = result.cost
     if estimate is None or estimate.usd is None:
         if estimate is None:
@@ -248,23 +257,30 @@ def _cost_reason(result: RunResult, max_cost_usd: float) -> str:
         else:
             note = estimate.note or "unknown model"
             detail = f"cost is unknown ({note})"
-        return f"FAIL cost: {detail} (budget {_usd(budget)})."
+        return f"FAIL cost: {detail} (budget {tiny_limit or _usd(budget)})."
     usd = estimate.usd
     # Non-finite or negative USD is not a valid estimate. A raw ``usd > budget``
     # compare would treat NaN / negatives as within budget.
     places = _decision_places(usd, budget)
     shown = _usd_at(usd, places)
-    limit = _usd_at(budget, places)
+    limit = tiny_limit or _usd_at(budget, places)
     exact = estimate.exact_usd
     if usd == 0.0 and exact:
         shown = f"${exact:.6g}"
     amount = usd if exact is None else exact
     if not math.isfinite(usd) or (exact is not None and not exact.is_finite()) or amount < 0:
         return f"FAIL cost: cost is invalid ({shown}) (budget {limit})."
-    # Positive float budgets are inclusive at the binary64 estimate. A
-    # zero budget admits only an exactly zero cost.
-    at_positive_boundary = budget > 0.0 and usd == budget
-    if amount > budget and not at_positive_boundary:
+    if exact_budget is not None:
+        decimal_amount = estimate.decimal_usd
+        assert decimal_amount is not None
+        exceeds = decimal_amount > exact_budget
+        if decimal_amount != exact_budget and shown == limit:
+            shown, limit = f"${decimal_amount}", f"${exact_budget}"
+    else:
+        # Float callers can use the rounded estimate as an inclusive ceiling.
+        at_positive_boundary = budget > 0.0 and usd == budget
+        exceeds = amount > budget and not at_positive_boundary
+    if exceeds:
         return f"FAIL cost: cost {shown} exceeds budget {limit}."
     return f"PASS cost: cost {shown} is within budget {limit}."
 

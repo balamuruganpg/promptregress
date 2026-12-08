@@ -6,6 +6,7 @@ import math
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -1370,7 +1371,7 @@ def _add_annotation_flag(parser: argparse.ArgumentParser) -> None:
 def _add_budget_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--max-cost-usd",
-        type=float,
+        type=_parse_cost_budget,
         default=None,
         help=(
             "Fail when estimated cost exceeds this many USD. compare uses the "
@@ -1542,7 +1543,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     try:
         budgets = evaluate_run_budgets(
             result,
-            max_cost_usd=_optional_budget(args, "max_cost_usd"),
+            max_cost_usd=getattr(args, "max_cost_usd", None),
             max_p95_latency_ms=_optional_budget(args, "max_p95_latency_ms"),
         )
     except ValueError:
@@ -1674,7 +1675,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         min_candidate_pass_rate=float(args.min_pass_rate),
         require_significant=bool(args.require_significant),
         max_mean_drift=None if args.max_mean_drift is None else float(args.max_mean_drift),
-        max_cost_usd=_optional_budget(args, "max_cost_usd"),
+        max_cost_usd=getattr(args, "max_cost_usd", None),
         max_p95_latency_ms=_optional_budget(args, "max_p95_latency_ms"),
     )
     failure_clusters: list[FailureCluster] | None = None
@@ -2154,6 +2155,13 @@ def _cmd_doctor() -> int:
 
 def _annotations_enabled(args: argparse.Namespace) -> bool:
     return github_annotations_enabled(bool(getattr(args, "github_annotations", False)))
+
+
+def _parse_cost_budget(value: str) -> Decimal:
+    try:
+        return Decimal(value)
+    except InvalidOperation as exc:
+        raise argparse.ArgumentTypeError(f"invalid dollar amount: {value!r}") from exc
 
 
 def _optional_budget(args: argparse.Namespace, name: str) -> float | None:

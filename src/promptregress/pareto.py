@@ -51,12 +51,14 @@ import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 from promptregress.gate import _distinct_column_places
 from promptregress.history import is_history_record
-from promptregress.irt import run_from_dict
+from promptregress.irt import _ReportFloat, run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import loads_strict_json, strip_utf8_bom_text
 from promptregress.models import RunResult
@@ -101,7 +103,7 @@ class VariantPoint:
 
     name: str
     score: float
-    cost: float | None = None
+    cost: float | Decimal | None = None
     latency_ms: float | None = None
     source: str = ""
 
@@ -187,7 +189,9 @@ def point_from_run(run: RunResult, *, source: str) -> VariantPoint:
     ``cost.usd`` of null, and a run with no cost estimate, are a missing
     cost. The mean score and mean latency are the run's own aggregates.
     """
-    cost = None if run.cost is None or run.cost.usd is None else run.cost.usd
+    cost: float | Decimal | None = None
+    if run.cost is not None and run.cost.usd is not None:
+        cost = run.cost.exact_usd if run.cost.exact_usd is not None else run.cost.usd
     return _validate(
         VariantPoint(
             name=run.config_name,
@@ -316,7 +320,7 @@ def _row(point: VariantPoint, *, on: bool, dominated_by: str | None) -> ParetoRo
     return ParetoRow(
         name=point.name,
         score=point.score,
-        cost=point.cost,
+        cost=None if point.cost is None else float(point.cost),
         latency_ms=point.latency_ms,
         on_frontier=on,
         dominated_by=dominated_by,
@@ -329,7 +333,14 @@ def _validate(point: VariantPoint) -> VariantPoint:
         origin = point.source or "pareto"
         raise ValueError(f"{origin}: variant name is empty")
     score = _as_finite(point.score, f"{where}: mean score")
-    cost = None if point.cost is None else _as_finite(point.cost, f"{where}: cost")
+    cost = point.cost
+    if isinstance(cost, Decimal):
+        if not cost.is_finite() or not math.isfinite(float(cost)):
+            raise ValueError(f"{where}: cost must be a finite number")
+        if not cost:
+            cost = cost.copy_abs()
+    elif cost is not None:
+        cost = _as_finite(cost, f"{where}: cost")
     latency = (
         None if point.latency_ms is None else _as_finite(point.latency_ms, f"{where}: mean latency")
     )
@@ -427,7 +438,7 @@ def _closest_name(
     index: int,
     points: Sequence[VariantPoint],
     axes: Sequence[str],
-    scales: Mapping[str, tuple[float, float]],
+    scales: Mapping[str, tuple[float | Decimal, float | Decimal]],
 ) -> str:
     """Closest dominator. Equal distances break by name, ascending.
 
@@ -457,8 +468,8 @@ def _closest_name(
 def _scales(
     points: Sequence[VariantPoint],
     axes: Sequence[str],
-) -> dict[str, tuple[float, float]]:
-    found: dict[str, tuple[float, float]] = {}
+) -> dict[str, tuple[float | Decimal, float | Decimal]]:
+    found: dict[str, tuple[float | Decimal, float | Decimal]] = {}
     for axis in axes:
         values = [_oriented(point, axis) for point in points]
         found[axis] = (min(values), max(values))
@@ -469,7 +480,7 @@ def _distance(
     left: VariantPoint,
     right: VariantPoint,
     axes: Sequence[str],
-    scales: Mapping[str, tuple[float, float]],
+    scales: Mapping[str, tuple[float | Decimal, float | Decimal]],
 ) -> float:
     total = 0.0
     for axis in axes:
@@ -481,28 +492,31 @@ def _distance(
 def _coord(
     point: VariantPoint,
     axis: str,
-    scales: Mapping[str, tuple[float, float]],
+    scales: Mapping[str, tuple[float | Decimal, float | Decimal]],
 ) -> float:
     low, high = scales[axis]
     if high == low:
         return 0.0
-    return (_oriented(point, axis) - low) / (high - low)
+    value = _oriented(point, axis)
+    if isinstance(value, Decimal):
+        return float((Fraction(value) - Fraction(low)) / (Fraction(high) - Fraction(low)))
+    return (value - float(low)) / (float(high) - float(low))
 
 
-def _oriented(point: VariantPoint, axis: str) -> float:
+def _oriented(point: VariantPoint, axis: str) -> float | Decimal:
     value = _axis_value(point, axis)
     if axis == _AXIS_SCORE:
         return value
-    return -value
+    return value.copy_negate() if isinstance(value, Decimal) else -value
 
 
-def _axis_value(point: VariantPoint, axis: str) -> float:
+def _axis_value(point: VariantPoint, axis: str) -> float | Decimal:
     if axis == _AXIS_SCORE:
         return point.score
     if axis == _AXIS_COST:
         if point.cost is None:
             raise ValueError(f"variant {point.name!r}: missing cost")
-        return point.cost
+        return point.cost if isinstance(point.cost, Decimal) else Decimal(str(point.cost))
     if axis == _AXIS_LATENCY:
         if point.latency_ms is None:
             raise ValueError(f"variant {point.name!r}: missing latency")
@@ -510,7 +524,9 @@ def _axis_value(point: VariantPoint, axis: str) -> float:
     raise ValueError(f"unknown axis {axis!r}")
 
 
-def _at_least_as_good(left: float, right: float, *, maximize: bool) -> tuple[bool, bool]:
+def _at_least_as_good(
+    left: float | Decimal, right: float | Decimal, *, maximize: bool
+) -> tuple[bool, bool]:
     if maximize:
         return left >= right, left > right
     return left <= right, left < right
@@ -573,7 +589,7 @@ def _read_json_object(path: Path) -> dict[str, Any]:
     if text.strip() == "":
         raise ValueError(f"{path}: file is empty")
     try:
-        payload = loads_strict_json(text)
+        payload = loads_strict_json(text, parse_float=_ReportFloat)
     except json.JSONDecodeError as exc:
         if _looks_like_history(text):
             raise ValueError(

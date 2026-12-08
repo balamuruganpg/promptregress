@@ -22,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from promptregress._numeric import fraction_to_float
 from promptregress.loading import _StrictLoader, loads_strict_json, strip_utf8_bom_text
 from promptregress.models import CostEstimate, RunResult
 
@@ -128,6 +129,10 @@ def cost_delta(baseline: CostEstimate, candidate: CostEstimate) -> tuple[float |
     note = "; ".join(notes) if notes else None
     if baseline.usd is None or candidate.usd is None:
         return None, note
+    before = baseline.decimal_usd
+    after = candidate.decimal_usd
+    if before is not None and after is not None and before.is_finite() and after.is_finite():
+        return fraction_to_float(Fraction(after) - Fraction(before)), note
     return candidate.usd - baseline.usd, note
 
 

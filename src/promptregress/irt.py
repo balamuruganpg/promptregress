@@ -608,6 +608,9 @@ def _case_result(item: object, label: str, index: int) -> CaseResult:
         scores[key] = _require_finite(value, f"{label}: results[{index}].scores")
     latency = item.get("latency_ms", 0.0)
     latency_ms = _require_finite(latency, f"{label}: results[{index}].latency_ms")
+    if isinstance(latency, int):
+        # Seconds conversion and aggregate calculations need the saved integer.
+        latency_ms = latency
     error = item.get("error")
     if error is not None and not isinstance(error, str):
         raise ValueError(f"{label}: results[{index}].error must be a string or null")
@@ -656,13 +659,15 @@ def _parse_cost(raw: object, label: str) -> CostEstimate | None:
         usd = None
     else:
         usd = _require_finite(usd_raw, f"{label}: cost.usd")
-        if isinstance(usd_raw, _ReportFloat):
-            try:
-                amount = Decimal(usd_raw.source)
-            except InvalidOperation as exc:
-                raise ValueError(f"{label}: cost.usd must be a finite number") from exc
-            if amount != Decimal(str(usd)):
-                exact_usd = amount
+        try:
+            if isinstance(usd_raw, _ReportFloat):
+                exact_usd = Decimal(usd_raw.source)
+            elif isinstance(usd_raw, int):
+                exact_usd = Decimal(usd_raw)
+        except InvalidOperation as exc:
+            raise ValueError(f"{label}: cost.usd must be a finite number") from exc
+        if exact_usd == Decimal(str(usd)):
+            exact_usd = None
     note = raw.get("note")
     if note is not None and not isinstance(note, str):
         raise ValueError(f"{label}: cost.note must be a string or null")
