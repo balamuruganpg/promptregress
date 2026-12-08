@@ -28,7 +28,9 @@ wins a tie. The split and permutation comparisons use exact squared
 statistics. The two segment means and their difference (``mean_shift``)
 are rounded for the stored report. Text formats the exact means when a
 stored-float rendering disagrees with its exact mean, and when those
-rounded floats would print as one number. The reported statistic is
+rounded floats would print as one number. Text formats ``mean_shift`` from
+the exact difference when that stored rendering disagrees with it. The
+reported statistic is
 ``C`` at ``change_index``. It is not divided by the series
 standard deviation: that factor is the same for every permutation of these
 values, so it does not change the argmax or the p-value, and it is
@@ -65,6 +67,7 @@ import math
 import random
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -208,7 +211,8 @@ def detect_changepoint(
     exact_after_mean = Fraction(total - before_total, denominator * after_n)
     # JSON keeps these rounded floats. Text uses the exact ratios above when
     # a stored rendering disagrees with its exact mean, or the floats would
-    # print as the same number.
+    # print as the same number. The shift text does the same when its stored
+    # rendering disagrees with the exact difference.
     before_mean = before_total / (denominator * change_index)
     after_mean = (total - before_total) / (denominator * after_n)
     gap_squared = gap_numerator**2
@@ -269,8 +273,9 @@ def format_changepoint(report: ChangePointReport) -> str:
     Numbers use six decimals unless more are needed to show the change or
     distinguish a nonzero statistic from zero. Segment means use the exact
     averages when a stored-float rendering disagrees with its exact mean, and
-    when the stored floats would print as one number. A run line lists only
-    the identifier fields that record carries.
+    when the stored floats would print as one number. ``mean_shift`` uses the
+    exact difference when the stored float's rendering disagrees with it. A
+    run line lists only the identifier fields that record carries.
     """
     before_mean, after_mean = _format_segment_means(report)
     lines = [
@@ -282,7 +287,7 @@ def format_changepoint(report: ChangePointReport) -> str:
         f"skipped={report.skipped}",
         f"before_mean={before_mean}",
         f"after_mean={after_mean}",
-        f"mean_shift={_fmt_vs_zero(report.mean_shift)}",
+        f"mean_shift={_format_mean_shift(report)}",
         f"statistic={_fmt_vs_zero(report.statistic)}",
         f"p_value={_fmt_vs_zero(report.p_value)}",
         f"permutations={report.permutations}",
@@ -347,12 +352,47 @@ def _format_segment_means(report: ChangePointReport) -> tuple[str, str]:
     return _fmt_exact_pair(exact_before, exact_after)
 
 
+def _format_mean_shift(report: ChangePointReport) -> str:
+    """Exact difference when the stored float's rendering is a different number.
+
+    A shift that is the stored float keeps :func:`_fmt_vs_zero`, including the
+    extra digits that recover that float. JSON still stores the float.
+    """
+    exact = report.exact_after_mean - report.exact_before_mean
+    stored_text = _fmt_vs_zero(report.mean_shift)
+    if exact == Fraction(report.mean_shift):
+        return stored_text
+    if _format_fraction(exact, _decimal_places(stored_text)) == stored_text:
+        return stored_text
+    return _format_exact_shift(exact, report.mean_shift)
+
+
+def _decimal_places(text: str) -> int:
+    dot = text.rfind(".")
+    if dot < 0:
+        return 0
+    return len(text) - dot - 1
+
+
+def _format_exact_shift(exact: Fraction, stored: float) -> str:
+    """Fewest decimals at which the exact shift is not the stored spelling."""
+    agreed: str | None = None
+    for places in range(6, 360):
+        exact_text = _format_fraction(exact, places)
+        if exact_text == f"{stored:.{places}f}":
+            continue
+        if Fraction(Decimal(exact_text)) == exact:
+            return exact_text
+        if agreed is None:
+            agreed = exact_text
+    if agreed is not None:
+        return agreed
+    return _format_fraction(exact, 6)
+
+
 def _matches_exact(stored: str, exact: Fraction) -> bool:
     """True when ``stored`` is the half-even fixed-point form of ``exact``."""
-    dot = stored.rfind(".")
-    if dot < 0:
-        return False
-    return _format_fraction(exact, len(stored) - dot - 1) == stored
+    return _format_fraction(exact, _decimal_places(stored)) == stored
 
 
 def _fmt_exact_pair(left: Fraction, right: Fraction) -> tuple[str, str]:
