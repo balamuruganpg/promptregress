@@ -14,15 +14,15 @@ an echo provider whose model is absent from the table. A bad file raises
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
-from decimal import Context, Decimal
+from dataclasses import dataclass, field
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from promptregress._numeric import fraction_to_float
+from promptregress._numeric import fraction_to_float, terminating_decimal
 from promptregress.loading import _StrictLoader, loads_strict_json, strip_utf8_bom_text
 from promptregress.models import CostEstimate, RunResult
 
@@ -39,6 +39,8 @@ class ModelPrice:
 
     prompt_per_1k: float
     completion_per_1k: float
+    _exact_prompt: Fraction | None = field(default=None, repr=False, compare=False)
+    _exact_completion: Fraction | None = field(default=None, repr=False, compare=False)
 
 
 def load_pricing(path: str | Path) -> dict[str, ModelPrice]:
@@ -59,7 +61,9 @@ def load_pricing(path: str | Path) -> dict[str, ModelPrice]:
         # tables load; json.loads rejects a BOM the same way suite JSON does.
         # strip_utf8_bom_text covers a residual U+FEFF after a double-BOM
         # re-save and mid-file line-leading BOMs from concatenated chunks.
-        text = strip_utf8_bom_text(pricing_path.read_text(encoding="utf-8-sig"))
+        text = strip_utf8_bom_text(
+            pricing_path.read_text(encoding="utf-8-sig"), yaml_comments=suffix in {".yaml", ".yml"}
+        )
     except OSError as exc:
         raise PricingError(f"Pricing file not found: {pricing_path}") from exc
     except UnicodeError as exc:
@@ -99,10 +103,9 @@ def estimate_cost(
     if price is None:
         return CostEstimate(model=model, usd=None, note=f"unknown model {model!r}")
     try:
-        amount = (
-            prompt_tokens * Fraction(price.prompt_per_1k)
-            + completion_tokens * Fraction(price.completion_per_1k)
-        ) / 1000
+        prompt_rate = price._exact_prompt or Fraction(price.prompt_per_1k)
+        completion_rate = price._exact_completion or Fraction(price.completion_per_1k)
+        amount = (prompt_tokens * prompt_rate + completion_tokens * completion_rate) / 1000
         usd = float(amount)
     except (OverflowError, ValueError):
         return CostEstimate(
@@ -112,11 +115,7 @@ def estimate_cost(
         )
     if amount == Fraction(str(usd)):
         return CostEstimate(model=model, usd=usd)
-    # The denominator has only factors of 2 and 5. These bit lengths
-    # bound the digits needed for the terminating decimal.
-    context = Context(prec=abs(amount.numerator).bit_length() + amount.denominator.bit_length())
-    exact_usd = context.divide(Decimal(amount.numerator), Decimal(amount.denominator))
-    return CostEstimate(model=model, usd=usd, exact_usd=exact_usd)
+    return CostEstimate(model=model, usd=usd, exact_usd=terminating_decimal(amount))
 
 
 def cost_delta(baseline: CostEstimate, candidate: CostEstimate) -> tuple[float | None, str | None]:
@@ -158,23 +157,30 @@ def _load_yaml(path: Path, text: str) -> Any:
 
 
 def _parse_json_rate(text: str) -> object:
-    return _check_rate_underflow(text, float(text))
+    return _decimal_rate(text, float(text))
 
 
 class _PricingLoader(_StrictLoader):
     def construct_rate(self, node: yaml.ScalarNode) -> object:
+        text = node.value.replace("_", "")
         number: float = self.construct_yaml_float(node)
-        return _check_rate_underflow(node.value, number)
+        if ":" in text and math.isfinite(number):
+            # YAML 1.1 also accepts base-60 floats, such as 1:02.5.
+            rate = Fraction()
+            for part in text.lstrip("+-").split(":"):
+                rate = rate * 60 + Fraction(part)
+            return -rate if text.startswith("-") else rate
+        return _decimal_rate(text, number)
 
 
 _PricingLoader.add_constructor("tag:yaml.org,2002:float", _PricingLoader.construct_rate)
 
 
-def _check_rate_underflow(text: str, number: float) -> object:
+def _decimal_rate(text: str, number: float) -> object:
     # Ignore the exponent when distinguishing a literal zero from underflow.
     if number == 0.0 and any(digit in "123456789" for digit in text.lower().partition("e")[0]):
         return _UNDERFLOWED_RATE
-    return number
+    return Decimal(text) if number and math.isfinite(number) else number
 
 
 def _prices_from_mapping(path: Path, data: Any) -> dict[str, ModelPrice]:
@@ -193,19 +199,19 @@ def _prices_from_mapping(path: Path, data: Any) -> dict[str, ModelPrice]:
                 f"Malformed pricing file {path}: model {key!r} must be a mapping "
                 "with prompt_per_1k and completion_per_1k"
             )
-        prompt = _price(path, key, value, "prompt_per_1k")
-        completion = _price(path, key, value, "completion_per_1k")
-        prices[key] = ModelPrice(prompt_per_1k=prompt, completion_per_1k=completion)
+        prompt, exact_prompt = _price(path, key, value, "prompt_per_1k")
+        completion, exact_completion = _price(path, key, value, "completion_per_1k")
+        prices[key] = ModelPrice(prompt, completion, exact_prompt, exact_completion)
     return prices
 
 
-def _price(path: Path, model: str, value: dict[str, Any], key: str) -> float:
+def _price(path: Path, model: str, value: dict[str, Any], key: str) -> tuple[float, Fraction]:
     if key not in value:
         raise PricingError(f"Malformed pricing file {path}: model {model!r} is missing {key}")
     raw = value[key]
     if raw is _UNDERFLOWED_RATE:
         raise PricingError(f"Malformed pricing file {path}: model {model!r} {key} rounds to zero")
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, Decimal, Fraction)):
         raise PricingError(
             f"Malformed pricing file {path}: model {model!r} {key} "
             "must be a non-negative finite number"
@@ -219,4 +225,6 @@ def _price(path: Path, model: str, value: dict[str, Any], key: str) -> float:
             f"Malformed pricing file {path}: model {model!r} {key} "
             "must be a non-negative finite number"
         )
-    return number
+    if number == 0.0 and raw != 0:
+        raise PricingError(f"Malformed pricing file {path}: model {model!r} {key} rounds to zero")
+    return number, Fraction(raw)

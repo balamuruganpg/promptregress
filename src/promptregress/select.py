@@ -591,7 +591,11 @@ def _read_source(path: Path, *, csv_dialect: bool) -> str:
         raise ValueError(f"suite file {path} is not valid UTF-8: {exc}") from exc
     except OSError as exc:
         raise ValueError(f"cannot read suite {path}: {exc}") from exc
-    return strip_utf8_bom_text(raw, backslash_escapes=not csv_dialect)
+    return strip_utf8_bom_text(
+        raw,
+        backslash_escapes=not csv_dialect,
+        yaml_comments=path.suffix.lower() in {".yaml", ".yml"},
+    )
 
 
 def _render_selected(

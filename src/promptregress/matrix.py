@@ -95,7 +95,7 @@ def load_matrix(path: str | Path) -> list[MatrixConfig]:
         # utf-8-sig (+ residual / per-line BOM strip) matches suite/pricing
         # YAML: a double BOM or a mid-file Windows-chunk BOM must not glue
         # onto a config name as U+FEFF.
-        text = strip_utf8_bom_text(matrix_path.read_text(encoding="utf-8-sig"))
+        text = strip_utf8_bom_text(matrix_path.read_text(encoding="utf-8-sig"), yaml_comments=True)
     except UnicodeError as exc:
         raise MatrixError(f"Matrix file {matrix_path} is not valid UTF-8: {exc}") from exc
     mapping_nodes: dict[int, yaml.MappingNode] = {}

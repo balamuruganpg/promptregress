@@ -2,7 +2,7 @@
 
 import json
 import math
-from decimal import Decimal, localcontext
+from decimal import Decimal
 from pathlib import Path
 from statistics import mean
 
@@ -205,9 +205,7 @@ def test_positive_subfloat_cost_fails_zero_budget_and_round_trips(
         assert ("FAIL cost:" if status else "PASS cost:") in captured.out
         if status:
             assert "cost $0.000000 exceeds" not in captured.out
-        with localcontext() as context:
-            context.prec = 1100
-            expected = Decimal.from_float(rate) * count / 1000
+        expected = Decimal(str(rate)) * count / 1000
         saved = json.loads(output.read_bytes(), parse_float=Decimal)
         assert saved["total_completion_tokens"] == count
         assert saved["cost"]["usd"] == expected

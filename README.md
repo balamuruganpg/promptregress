@@ -233,6 +233,8 @@ Expand a topic for its command, real output, formulas, and limits.
 
 Cases pair by id (mismatched ids error). Bootstrap resamples case-level diffs with replacement; percentile method with linear interpolation at rank `p/100 × (n_boot − 1)`; default 2000 resamples, seed 13, 95% CI (`alpha=0.05`).
 
+The comparison and its tag slices keep the original score subtraction exact through the bootstrap. The BCa method retains extra precision in its tail probabilities through interpolation. The paired t-test and Cohen’s dz preserve cancelling sums and tiny variances.
+
 McNemar on pass/fail: `b` = baseline pass / candidate fail, `c` = the reverse. `b == c` → p = 1. When `b + c < 25`, exact two-sided binomial `Binomial(b+c, 0.5)`; else continuity-corrected χ² with `erfc(√(χ²/2))`.
 
 Score outcomes (tie eps `1e-12`): win / loss / tie on per-case scores.
@@ -247,6 +249,8 @@ Gate checks, in order:
 6. If `--max-p95-latency-ms` is set, the candidate's p95 case latency must not exceed it
 
 Each check records a reason with the numbers used. Small samples often include 0 in the CI and a non-significant McNemar — the gate still blocks when the regression upper bound exceeds budget. Drift is computed on every compare; the drift budget check runs only when `--max-mean-drift` is set. Cost and latency checks run only when their flags are set. An equal cost or an equal p95 passes. `run` applies checks 5 and 6 to its one run and does not run checks 1–4.
+
+Drift is zero for proportional nonzero embeddings pointing in the same direction. Embeddings pointing in opposite directions have drift 2.
 
 </details>
 
@@ -312,6 +316,8 @@ scores, score, passed = score_case(case, output, context=context)
 `--github-annotations` on `run` and `compare` writes one GitHub Actions `::error` command to stderr per failed case: `file`, `line` when the suite records one, the case id, the failing assertion, and the score. The same lines are written when `GITHUB_ACTIONS=true`. A gate failure with no failed case (drift, or a cost or latency budget) writes one `::error` summary instead.
 
 `--max-cost-usd` and `--max-p95-latency-ms` fail the gate when the candidate's estimated cost or p95 case latency is above the budget. Cost uses `--pricing`. An equal value passes. Leaving a flag unset skips that check. `run` applies the same two limits to its single run.
+
+JSON and YAML pricing files retain the exact decimal rates for the cost calculation and CLI budget check. In a one-case run, p95 is the case’s recorded latency, including an integer from a saved report. If the sum of finite case latencies exceeds the float range, the JSON report writes the exact total as a JSON number and can be loaded again.
 
 | Provider | Behavior |
 | --- | --- |

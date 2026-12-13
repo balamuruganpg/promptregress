@@ -14,8 +14,11 @@ drift is 1. The embedder is the same family used by failure clustering:
 import math
 from collections.abc import Sequence
 from dataclasses import replace
+from decimal import Context, Decimal, localcontext
+from itertools import chain
 from statistics import mean
 
+from promptregress._numeric import binary_units
 from promptregress.cluster import Embedder
 from promptregress.models import Comparison, DriftCase, DriftSummary
 
@@ -38,27 +41,20 @@ def cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:
         raise ValueError("embedding vectors must share a dimension")
     if not left:
         raise ValueError("embedding vectors must be non-empty")
-    dot = 0.0
-    left_sq = 0.0
-    right_sq = 0.0
-    for left_value, right_value in zip(left, right, strict=True):
-        dot += left_value * right_value
-        left_sq += left_value * left_value
-        right_sq += right_value * right_value
-    left_norm = math.sqrt(left_sq)
-    right_norm = math.sqrt(right_sq)
-    if left_norm == 0.0 and right_norm == 0.0:
-        return 1.0
-    if left_norm == 0.0 or right_norm == 0.0:
+    if not all(math.isfinite(value) for value in chain(left, right)):
         return 0.0
-    cosine = dot / (left_norm * right_norm)
-    if not math.isfinite(cosine):
-        return 0.0
-    if cosine > 1.0:
-        return 1.0
-    if cosine < -1.0:
-        return -1.0
-    return cosine
+    # Each vector's common denominator cancels in the cosine. Integer products
+    # preserve the dot product and squared norms across the full float range.
+    left_units, _ = binary_units(left)
+    right_units, _ = binary_units(right)
+    left_sq = sum(value * value for value in left_units)
+    right_sq = sum(value * value for value in right_units)
+    if not left_sq or not right_sq:
+        return 1.0 if left_sq == right_sq else 0.0
+    dot = sum(a * b for a, b in zip(left_units, right_units, strict=True))
+    with localcontext(Context(prec=40)):
+        cosine = Decimal(dot) / Decimal(left_sq * right_sq).sqrt()
+    return max(-1.0, min(1.0, float(cosine)))
 
 
 def measure_drift(

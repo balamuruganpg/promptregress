@@ -9,9 +9,8 @@ from decimal import Context, Decimal, localcontext
 from fractions import Fraction
 from statistics import NormalDist
 from statistics import mean as exact_mean
-from statistics import variance as sample_variance
 
-from promptregress._numeric import fraction_to_float, linear_percentile
+from promptregress._numeric import binary_units, fraction_to_float, linear_percentile
 from promptregress.calibration import judge_agreement_for_run
 from promptregress.models import (
     DEFAULT_BOOTSTRAP_RESAMPLES,
@@ -26,12 +25,11 @@ from promptregress.models import (
 )
 
 _TIE_EPS = 1e-12
-_DIFF_SCALE_EXPONENT = 256
 _WILCOXON_EXACT_MAX_N = 20
 _CI_METHODS = {"percentile", "bca"}
 _STANDARD_NORMAL = NormalDist()
-_DECIMAL_NORMAL_LIMIT = 8
 _SQRT_TWO_PI = Decimal("2.50662827463100050241576528481104525300698674060993831662992357634229365")
+_NORMAL_CONTEXT = Context(prec=64)
 _EFFECT_SMALL = 0.2
 _EFFECT_MEDIUM = 0.5
 _EFFECT_LARGE = 0.8
@@ -83,7 +81,7 @@ def wilcoxon_signed_rank(diffs: Sequence[float]) -> tuple[float, float]:
     return _wilcoxon_nonzero([item for item in values if abs(item) > _TIE_EPS])
 
 
-def _wilcoxon_nonzero(nonzero: list[float]) -> tuple[float, float]:
+def _wilcoxon_nonzero(nonzero: Sequence[float]) -> tuple[float, float]:
     n = len(nonzero)
     if n == 0:
         return (0.0, 1.0)
@@ -105,26 +103,16 @@ def paired_ttest(diffs: Sequence[float]) -> tuple[float, float, float]:
     diffs that are identically zero return ``t = 0``, ``p = 1``; non-zero
     constant diffs return an infinite ``t`` and ``p = 0``.
     """
-    values, scale = _scaled_finite_diffs(diffs)
-    mean, variance = _paired_moments(values, scaled=scale != 1.0)
-    return _ttest_from_moments(len(values), mean, variance, _TIE_EPS * scale)
+    values = _finite_values(diffs, "diffs")
+    t_stat, _ = _paired_effects(*binary_units(values))
+    return _ttest_from_stat(len(values), t_stat)
 
 
-def _ttest_from_moments(
-    n: int, mean: float, variance: float, tie_eps: float
-) -> tuple[float, float, float]:
+def _ttest_from_stat(n: int, t_stat: float) -> tuple[float, float, float]:
     if n < 2:
         return (0.0, 0.0, 1.0)
     df = float(n - 1)
-    if variance <= 0.0:
-        if abs(mean) <= tie_eps:
-            return (0.0, df, 1.0)
-        t_stat = math.copysign(math.inf, mean)
-        return (t_stat, df, 0.0)
-    se = math.sqrt(variance / n)
-    t_stat = mean / se
-    p_value = _student_t_two_sided_p(t_stat, df)
-    return (t_stat, df, p_value)
+    return (t_stat, df, _student_t_two_sided_p(t_stat, df))
 
 
 def cohens_dz(diffs: Sequence[float]) -> float:
@@ -133,28 +121,28 @@ def cohens_dz(diffs: Sequence[float]) -> float:
     ``n < 2`` returns ``0.0``. Zero variance with a zero mean returns ``0.0``;
     a non-zero constant mean returns signed infinity.
     """
-    values, scale = _scaled_finite_diffs(diffs)
-    mean, variance = _paired_moments(values, scaled=scale != 1.0)
-    return _dz_from_moments(mean, variance, _TIE_EPS * scale)
+    _, dz = _paired_effects(*binary_units(_finite_values(diffs, "diffs")))
+    return dz
 
 
-def _paired_moments(values: list[float], *, scaled: bool = False) -> tuple[float, float]:
-    n = len(values)
+def _paired_effects(units: list[int], denominator: int) -> tuple[float, float]:
+    """Compute the t statistic and Cohen's dz from exact paired moments."""
+    n = len(units)
     if n < 2:
         return (0.0, 0.0)
-    if scaled:
-        return (exact_mean(values), sample_variance(values))
-    mean = sum(values) / n
-    sum_sq = sum((item - mean) ** 2 for item in values)
-    return (mean, sum_sq / (n - 1))
-
-
-def _dz_from_moments(mean: float, variance: float, tie_eps: float) -> float:
-    if variance <= 0.0:
-        if abs(mean) <= tie_eps:
-            return 0.0
-        return math.copysign(math.inf, mean)
-    return mean / math.sqrt(variance)
+    total = sum(units)
+    variance_numerator = n * sum(value * value for value in units) - total * total
+    if not variance_numerator:
+        if abs(Fraction(total, n * denominator)) <= _TIE_EPS:
+            return (0.0, 0.0)
+        effect = math.inf if total > 0 else -math.inf
+        return (effect, effect)
+    # The common unit cancels. Take the square root before rounding to float
+    # so a representable effect can survive an unrepresentable variance.
+    with localcontext(Context(prec=40)):
+        t_stat = Decimal(total) * (Decimal(n - 1) / Decimal(variance_numerator)).sqrt()
+        dz = t_stat / Decimal(n).sqrt()
+    return (float(t_stat), float(dz))
 
 
 def effect_size_label(dz: float) -> str:
@@ -208,12 +196,18 @@ def mcnemar_p_value(b: int, c: int) -> float:
         tail = min(b, c)
         total = sum(math.comb(n, index) for index in range(tail + 1))
         return min(1.0, 2.0 * total / float(2**n))
+    numerator = (abs(b - c) - 1) ** 2
     try:
-        stat = (abs(b - c) - 1) ** 2 / n
+        stat = numerator / n
     except OverflowError:
         # The chi-square tail rounds to zero long before the statistic overflows.
         return 0.0
-    return math.erfc(math.sqrt(stat / 2.0))
+    if stat < 1400.0:
+        return math.erfc(math.sqrt(stat / 2.0))
+    # Round the two-sided probability only once near binary64 underflow.
+    with localcontext(_NORMAL_CONTEXT):
+        z = (Decimal(numerator) / Decimal(n)).sqrt()
+        return float(2 * _decimal_normal_tail(z))
 
 
 def compare_runs(
@@ -244,10 +238,9 @@ def compare_runs(
     already the mean of the judges. The agreement summary does not change
     the diffs or the gate.
 
-    For very large finite scores, the hypothesis tests use scaled differences.
-    If a paired difference overflows, the mean and interval use exact
-    differences of the original scores. An out-of-range result in score
-    units, including a row's raw difference, is represented by signed infinity.
+    Statistics use exact differences of the original scores after applying
+    the tie band. Rows store the difference rounded to a float. An out-of-range
+    result in score units, including a row's difference, is signed infinity.
     """
     if ci_method not in _CI_METHODS:
         raise ValueError("ci_method must be 'percentile' or 'bca'")
@@ -262,18 +255,20 @@ def compare_runs(
             f"missing from baseline {missing_from_baseline}"
         )
     rows: list[PairedRow] = []
+    diffs: list[Fraction] = []
     for result in baseline.results:
         other = candidate_map[result.case_id]
-        raw_diff = other.score - result.score
+        if not math.isfinite(result.score) or not math.isfinite(other.score):
+            raise ValueError("diffs must be finite")
+        raw_diff = Fraction(other.score) - Fraction(result.score)
         if abs(raw_diff) <= _TIE_EPS:
-            diff = 0.0
+            raw_diff = Fraction()
             outcome: Outcome = "tie"
         elif raw_diff > 0:
-            diff = raw_diff
             outcome = "win"
         else:
-            diff = raw_diff
             outcome = "loss"
+        diffs.append(raw_diff)
         tags = _row_tags(result, other)
         rows.append(
             PairedRow(
@@ -282,28 +277,25 @@ def compare_runs(
                 candidate_output=other.output,
                 baseline_score=result.score,
                 candidate_score=other.score,
-                diff=diff,
+                diff=fraction_to_float(raw_diff),
                 baseline_passed=result.passed,
                 candidate_passed=other.passed,
                 outcome=outcome,
                 tags=tags,
             )
         )
-    diffs, scale = _comparison_diffs(rows)
-    test_diffs = _finite_values(diffs, "diffs")
     mean_diff, ci_low, ci_high, details = _score_summary(
-        rows, diffs, scale, n_boot=n_boot, seed=seed, alpha=alpha, method=ci_method
+        diffs, n_boot=n_boot, seed=seed, alpha=alpha, method=ci_method
     )
     discordant_b = sum(1 for row in rows if row.baseline_passed and not row.candidate_passed)
     discordant_c = sum(1 for row in rows if row.candidate_passed and not row.baseline_passed)
     wins, losses, ties = _outcome_counts(rows)
     # Pairing already applied the tie band in the original score units.
-    wilcoxon_stat, wilcoxon_p = _wilcoxon_nonzero([diff for diff in test_diffs if diff != 0.0])
-    mean, variance = _paired_moments(test_diffs, scaled=scale != 1.0)
-    tie_eps = _TIE_EPS * scale
-    ttest_stat, ttest_df, ttest_p = _ttest_from_moments(len(diffs), mean, variance, tie_eps)
-    dz = _dz_from_moments(mean, variance, tie_eps)
-    slices = _slice_summaries(rows, n_boot=n_boot, seed=seed, alpha=alpha, method=ci_method)
+    units, denominator = binary_units(diffs)
+    wilcoxon_stat, wilcoxon_p = _wilcoxon_nonzero([unit for unit in units if unit])
+    t_stat, dz = _paired_effects(units, denominator)
+    ttest_stat, ttest_df, ttest_p = _ttest_from_stat(len(diffs), t_stat)
+    slices = _slice_summaries(rows, diffs, n_boot=n_boot, seed=seed, alpha=alpha, method=ci_method)
     return Comparison(
         baseline=baseline,
         candidate=candidate,
@@ -334,71 +326,19 @@ def compare_runs(
     )
 
 
-def _comparison_diffs(rows: Sequence[PairedRow]) -> tuple[list[float], float]:
-    diffs = [row.diff for row in rows]
-    scale = _diff_scale(max(map(abs, diffs), default=0.0))
-    if scale == 1.0:
-        return sorted(diffs, reverse=True), scale
-
-    # Two finite binary64 scores can differ by up to twice the largest float.
-    # Scaling by a power of two leaves room for sums, squares, and cubes
-    # while keeping every difference above the tie threshold in range.
-    diffs = [
-        row.candidate_score * scale - row.baseline_score * scale
-        if math.isinf(row.diff)
-        else row.diff * scale
-        for row in rows
-    ]
-    return sorted(diffs, reverse=True), scale
-
-
-def _diff_scale(peak: float) -> float:
-    if peak <= 2.0**_DIFF_SCALE_EXPONENT:
-        return 1.0
-    exponent = 1025 if math.isinf(peak) else math.frexp(peak)[1]
-    return math.ldexp(1.0, _DIFF_SCALE_EXPONENT - exponent)
-
-
-def _scaled_finite_diffs(diffs: Sequence[float]) -> tuple[list[float], float]:
-    values = _finite_values(diffs, "diffs")
-    scale = _diff_scale(max(map(abs, values), default=0.0))
-    if scale != 1.0:
-        values = [value * scale for value in values]
-    return values, scale
-
-
 def _score_summary(
-    rows: Sequence[PairedRow],
-    diffs: list[float],
-    scale: float,
+    diffs: list[Fraction],
     n_boot: int,
     seed: int,
     alpha: float,
     method: str,
 ) -> tuple[float, float, float, list[str]]:
-    if scale != 1.0 and any(math.isinf(row.diff) for row in rows):
-        # Subtracting even in scaled floats can erase the residual between
-        # opposite oversized differences. Keep the original scores exact.
-        exact_diffs = sorted(
-            (
-                Fraction(row.candidate_score) - Fraction(row.baseline_score)
-                if row.diff != 0.0
-                else Fraction(0)
-                for row in rows
-            ),
-            reverse=True,
-        )
-        low, high, notes = _mean_confidence_interval(
-            exact_diffs, n_boot=n_boot, seed=seed, alpha=alpha, method=method
-        )
-        return fraction_to_float(exact_mean(exact_diffs)), low, high, notes
-
     low, high, notes = _mean_confidence_interval(
-        diffs, n_boot=n_boot, seed=seed, alpha=alpha, method=method, scale=scale
+        sorted(diffs, reverse=True), n_boot=n_boot, seed=seed, alpha=alpha, method=method
     )
     if not diffs:
         return 0.0, low, high, notes
-    return exact_mean(diffs) / scale, low, high, notes
+    return fraction_to_float(exact_mean(diffs)), low, high, notes
 
 
 def _judge_agreements(baseline: RunResult, candidate: RunResult) -> tuple[JudgeAgreement, ...]:
@@ -411,13 +351,11 @@ def _judge_agreements(baseline: RunResult, candidate: RunResult) -> tuple[JudgeA
 
 
 def _mean_confidence_interval(
-    values: list[float] | list[Fraction],
+    values: Sequence[float | Fraction],
     n_boot: int,
     seed: int,
     alpha: float,
     method: str,
-    *,
-    scale: float = 1.0,
 ) -> tuple[float, float, list[str]]:
     if isinstance(n_boot, bool) or not isinstance(n_boot, int) or n_boot < 1:
         raise ValueError("n_boot must be an integer >= 1")
@@ -437,9 +375,7 @@ def _mean_confidence_interval(
     high_prob = 1 - tail
     # Keep resample totals in common binary units so dividing by the sample
     # size and interpolating the endpoints take only one final rounding.
-    ratios = [value.as_integer_ratio() for value in values]
-    denominator = max(divisor for _, divisor in ratios)
-    units = [numerator * (denominator // divisor) for numerator, divisor in ratios]
+    units, denominator = binary_units(values)
     width = len(units)
     rng = random.Random(seed)
     totals = sorted(sum(units[rng.randrange(width)] for _ in units) for _ in range(n_boot))
@@ -449,7 +385,7 @@ def _mean_confidence_interval(
             notes.append(f"BCa fell back to percentile: {fallback}.")
         else:
             low_prob, high_prob = adjusted
-    divisor = width * denominator * Fraction(scale)
+    divisor = width * denominator
     return (
         linear_percentile(totals, low_prob, divisor=divisor),
         linear_percentile(totals, high_prob, divisor=divisor),
@@ -480,33 +416,20 @@ def _bca_percentiles(
 
     if not tail:
         return None, "degenerate acceleration mapping"
-    z0 = _STANDARD_NORMAL.inv_cdf(float(proportion))
-    # Keep the nominal tail exact. float(tail) is subnormal for alpha near
-    # 1e-320, and that rounding can push a positive endpoint down to zero.
-    z_lo = _inverse_normal_cdf(tail)
-    if max(abs(z0), abs(z_lo)) <= _DECIMAL_NORMAL_LIMIT:
-        adjusted = _decimal_bca_percentiles(proportion, tail, moment_ratio, z0, z_lo)
-    else:
-        acceleration = math.sqrt(abs(moment_ratio)) / 6.0
-        if moment_ratio < 0:
-            acceleration = -acceleration
-        low = _bca_adjusted_alpha(z0, acceleration, z_lo)
-        # Normal quantiles are symmetric, even when float(1 - tail) is 1.0.
-        high = _bca_adjusted_alpha(z0, acceleration, -z_lo)
-        adjusted = None if low is None or high is None else (low, high)
+    adjusted = _decimal_bca_percentiles(proportion, tail, moment_ratio)
     if adjusted is None or adjusted[0] > adjusted[1]:
         return None, "degenerate acceleration mapping"
     return adjusted, ""
 
 
 def _decimal_bca_percentiles(
-    proportion: Fraction, tail: Fraction, moment_ratio: Fraction, z0_guess: float, z_lo_guess: float
+    proportion: Fraction, tail: Fraction, moment_ratio: Fraction
 ) -> tuple[Fraction, Fraction] | None:
     # A binary64 rank can change the sign when interpolation cancels two
     # opposite-signed resample means. Carry extra digits through the mapping.
-    with localcontext(Context(prec=64)):
-        z0 = _decimal_normal_quantile(proportion, z0_guess)
-        z_lo = _decimal_normal_quantile(tail, z_lo_guess)
+    with localcontext(_NORMAL_CONTEXT):
+        z0 = _decimal_normal_quantile(proportion)
+        z_lo = _decimal_normal_quantile(tail)
         ratio = _as_decimal(moment_ratio)
         acceleration = abs(ratio).sqrt().copy_sign(ratio) / 6
         adjusted = []
@@ -516,10 +439,7 @@ def _decimal_bca_percentiles(
             if not denom:
                 return None
             z = z0 + numer / denom
-            if abs(z) <= _DECIMAL_NORMAL_LIMIT:
-                adjusted_tail = Fraction(_decimal_normal_cdf(-abs(z)))
-            else:
-                adjusted_tail = _normal_tail_fraction(float(abs(z)))
+            adjusted_tail = Fraction(_decimal_normal_tail(abs(z)))
             adjusted.append(1 - adjusted_tail if z > 0 else adjusted_tail)
         return adjusted[0], adjusted[1]
 
@@ -528,18 +448,36 @@ def _as_decimal(value: Fraction) -> Decimal:
     return Decimal(value.numerator) / Decimal(value.denominator)
 
 
-def _decimal_normal_quantile(probability: Fraction, guess: float) -> Decimal:
-    target = _as_decimal(probability)
-    z = Decimal(guess)
+def _decimal_normal_quantile(probability: Fraction) -> Decimal:
+    tail = min(probability, 1 - probability)
+    target = _as_decimal(tail)
+    z = Decimal(-_inverse_normal_cdf(tail))
     # Starting with the binary64 quantile, Newton steps recover the extra digits.
     for _ in range(3):
-        z -= (_decimal_normal_cdf(z) - target) * _SQRT_TWO_PI * (z * z / 2).exp()
-    return z
+        z += (_decimal_normal_tail(z) - target) * _SQRT_TWO_PI * (z * z / 2).exp()
+    return z if probability > Fraction(1, 2) else -z
+
+
+def _decimal_normal_tail(z: Decimal) -> Decimal:
+    """Return the standard-normal probability below -z for nonnegative z."""
+    if z < 8:
+        return _decimal_normal_cdf(-z)
+    if z >= 64:
+        # No such tail can affect a binary64 endpoint, even when multiplied
+        # by the largest possible resample rank and score range.
+        return Decimal(0)
+
+    # Laplace's continued fraction for the Mills ratio:
+    # tail(z) / pdf(z) = 1 / (z + 1 / (z + 2 / (z + ...))).
+    denominator = z
+    for order in range(256, 0, -1):
+        denominator = z + order / denominator
+    return (-z * z / 2).exp() / (_SQRT_TWO_PI * denominator)
 
 
 def _decimal_normal_cdf(z: Decimal) -> Decimal:
     # Integrate the Taylor series of exp(-t**2 / 2) from 0 to z.
-    # At |z| <= 8 the intermediate terms leave ample precision in 64 digits.
+    # At |z| < 8 the intermediate terms leave ample precision in 64 digits.
     integral = term = z
     exponent = -z * z / 2
     order = 1
@@ -651,38 +589,6 @@ def _jackknife_moment_ratio(units: list[int], total: int) -> Fraction:
     return Fraction(sum_cubed * abs(sum_cubed), sum_sq**3)
 
 
-def _bca_adjusted_alpha(z0: float, acceleration: float, z_crit: float) -> Fraction | None:
-    numer = z0 + z_crit
-    denom = 1.0 - acceleration * numer
-    if denom == 0.0 or not math.isfinite(denom):
-        return None
-    z = z0 + numer / denom
-    if math.isnan(z):
-        return None
-    tail = _normal_tail_fraction(abs(z))
-    return 1 - tail if z > 0 else tail
-
-
-def _normal_tail_fraction(z: float) -> Fraction:
-    """Return the lower tail at -z for nonnegative z, before interpolation."""
-    if z < 37.0:
-        return Fraction(_norm_cdf(-z))
-
-    # Use the asymptotic Mills ratio before erfc loses precision in the
-    # subnormal range. At z >= 37 the omitted term is below float precision.
-    inverse_square = (1.0 / z) ** 2
-    term = correction = 1.0
-    for k in range(1, 8):
-        term *= -(2 * k - 1) * inverse_square
-        correction += term
-    log_tail = -0.5 * z * z - math.log(z) - 0.5 * math.log(2 * math.pi) + math.log(correction)
-
-    # Exponentiate a quarter of the log and restore the power in rational
-    # arithmetic. This retains tails whose interpolated endpoint can still
-    # be representable, even with the largest floats and resample counts.
-    return Fraction(math.exp(log_tail / 4.0)) ** 4
-
-
 def _bias_correction_proportion(totals: list[int], total: int) -> Fraction:
     """Share of resample totals below the observed total, with a half-count on ties.
 
@@ -695,7 +601,7 @@ def _bias_correction_proportion(totals: list[int], total: int) -> Fraction:
     return Fraction(n_less + n_at_most, 2 * len(totals))
 
 
-def _signed_rank_values(values: list[float]) -> list[float]:
+def _signed_rank_values(values: Sequence[float]) -> list[float]:
     order = sorted(range(len(values)), key=lambda index: abs(values[index]))
     ranks = [0.0] * len(values)
     index = 0
@@ -732,7 +638,7 @@ def _wilcoxon_exact_p(ranks: list[float], w_plus: float) -> float:
     return min(1.0, extreme / assignments)
 
 
-def _wilcoxon_normal_p(ranks: list[float], w_plus: float, values: list[float]) -> float:
+def _wilcoxon_normal_p(ranks: list[float], w_plus: float, values: Sequence[float]) -> float:
     n = len(values)
     mu = n * (n + 1) / 4.0
     variance = n * (n + 1) * (2 * n + 1) / 24.0
@@ -754,8 +660,20 @@ def _student_t_two_sided_p(t_stat: float, df: float) -> float:
         return 0.0
     if t_stat == 0.0:
         return 1.0
-    x = df / (df + t_stat * t_stat)
-    return _regularised_incomplete_beta(x, df / 2.0, 0.5)
+    ratio = abs(t_stat) / math.sqrt(df)
+    a = df / 2.0
+    if ratio <= 1.0:
+        # The complementary beta argument retains the distance from 1 when
+        # df / (df + t*t) would already have rounded to 1. Use it only on
+        # the near-one side of the beta switch to preserve small p-values too.
+        squared = ratio * ratio
+        complement = squared / (1.0 + squared)
+        if complement < 1.5 / (a + 2.5):
+            return 1.0 - _regularised_incomplete_beta(complement, 0.5, a)
+        return _regularised_incomplete_beta(1.0 / (1.0 + squared), a, 0.5)
+    inverse = 1.0 / ratio
+    squared = inverse * inverse
+    return _regularised_incomplete_beta(squared / (1.0 + squared), a, 0.5)
 
 
 def _regularised_incomplete_beta(x: float, a: float, b: float) -> float:
@@ -767,11 +685,7 @@ def _regularised_incomplete_beta(x: float, a: float, b: float) -> float:
     if a <= 0.0 or b <= 0.0:
         raise ValueError("incomplete beta parameters must be positive")
     log_bt = (
-        math.lgamma(a + b)
-        - math.lgamma(a)
-        - math.lgamma(b)
-        + a * math.log(x)
-        + b * math.log(1.0 - x)
+        math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log1p(-x)
     )
     bt = math.exp(log_bt)
     if x < (a + 1.0) / (a + b + 2.0):
@@ -817,10 +731,6 @@ def _betacf(a: float, b: float, x: float, max_iter: int = 200, epsilon: float = 
     return h
 
 
-def _norm_cdf(z: float) -> float:
-    return 0.5 * math.erfc(-z / math.sqrt(2.0))
-
-
 def _finite_values(diffs: Sequence[float], label: str) -> list[float]:
     values = [float(item) for item in diffs]
     if any(math.isnan(item) or math.isinf(item) for item in values):
@@ -858,21 +768,21 @@ def _outcome_counts(rows: Sequence[PairedRow]) -> tuple[int, int, int]:
 
 def _slice_summaries(
     rows: Sequence[PairedRow],
+    diffs: Sequence[Fraction],
     n_boot: int,
     seed: int,
     alpha: float,
     method: str,
 ) -> list[SliceSummary]:
-    grouped: dict[str, list[PairedRow]] = defaultdict(list)
-    for row in rows:
+    grouped: dict[str, list[tuple[PairedRow, Fraction]]] = defaultdict(list)
+    for row, diff in zip(rows, diffs, strict=True):
         for tag in row.tags:
-            grouped[tag].append(row)
+            grouped[tag].append((row, diff))
     slices: list[SliceSummary] = []
     for tag in sorted(grouped):
-        group = grouped[tag]
-        diffs, scale = _comparison_diffs(group)
+        group, group_diffs = zip(*grouped[tag], strict=True)
         mean_diff, ci_low, ci_high, _notes = _score_summary(
-            group, diffs, scale, n_boot=n_boot, seed=seed, alpha=alpha, method=method
+            list(group_diffs), n_boot=n_boot, seed=seed, alpha=alpha, method=method
         )
         wins, losses, ties = _outcome_counts(group)
         slices.append(

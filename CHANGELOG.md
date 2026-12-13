@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixed
+
+- Pricing preserves decimal rates from JSON and YAML, so an equal CLI cost budget passes. Unmatched quotes in YAML comments leave chunk BOMs eligible for stripping.
+- Paired comparisons keep score differences exact through the overall and per-tag bootstrap. BCa retains precision in adjusted tail probabilities through interpolation.
+- Semantic drift handles proportional vectors and preserves the direction of vectors with very small coordinates.
+- A one-case run uses its recorded latency as p95, including exact integers. JSON reports can round-trip an exact latency total beyond the float range.
+- The paired t-test and Cohen’s dz preserve small means after cancellation and standard deviations whose squares underflow. The t-test also preserves two-sided probabilities just below one.
+- McNemar’s asymptotic probability rounds once at the subnormal boundary.
+
 ## 0.15.10 — 2026-11-29
 
 ### Fixed

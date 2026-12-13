@@ -213,7 +213,10 @@ class RunResult:
         except OverflowError:
             # An overflowing partial sum can still cancel with later cases.
             pass
-        return fraction_to_float(sum(map(Fraction, latencies), Fraction()))
+        return fraction_to_float(self._exact_total_latency_ms())
+
+    def _exact_total_latency_ms(self) -> Fraction:
+        return sum((Fraction(result.latency_ms) for result in self.results), Fraction())
 
     @property
     def mean_latency_ms(self) -> float:
@@ -222,11 +225,13 @@ class RunResult:
         return float(mean(result.latency_ms for result in self.results))
 
     @property
-    def p95_latency_ms(self) -> float:
+    def p95_latency_ms(self) -> int | float:
         """95th percentile of per-case latency, linear interpolation.
 
         An empty run is ``0``. One case returns that case's latency.
         """
+        if len(self.results) == 1:
+            return self.results[0].latency_ms
         latencies = sorted(result.latency_ms for result in self.results)
         return linear_percentile(latencies, Fraction(19, 20)) if latencies else 0.0
 

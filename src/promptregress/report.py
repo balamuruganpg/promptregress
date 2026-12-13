@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from promptregress._numeric import terminating_decimal
 from promptregress.calibration import JUDGE_AGREEMENT_DEFINITION
 from promptregress.cluster import FailureCluster
 from promptregress.drift import DRIFT_DEFINITION
@@ -143,7 +144,8 @@ def write_run_json(result: RunResult, path: str | Path) -> None:
 
 def render_run_json(result: RunResult) -> str:
     """Return one run as indented JSON with a trailing newline."""
-    return _dumps_report(run_to_dict(result, exact_costs=True), allow_nan=False) + "\n"
+    payload = run_to_dict(result, exact_costs=True, exact_latency=True)
+    return _dumps_report(payload, allow_nan=False) + "\n"
 
 
 def format_text(
@@ -729,8 +731,12 @@ def comparison_to_dict(
     """
     payload = {
         "suite_name": comparison.baseline.suite_name,
-        "baseline": run_to_dict(comparison.baseline, exact_costs=exact_costs),
-        "candidate": run_to_dict(comparison.candidate, exact_costs=exact_costs),
+        "baseline": run_to_dict(
+            comparison.baseline, exact_costs=exact_costs, exact_latency=exact_costs
+        ),
+        "candidate": run_to_dict(
+            comparison.candidate, exact_costs=exact_costs, exact_latency=exact_costs
+        ),
         "mean_diff": comparison.mean_diff,
         "ci_low": comparison.ci_low,
         "ci_high": comparison.ci_high,
@@ -777,14 +783,23 @@ def comparison_to_dict(
     return payload
 
 
-def run_to_dict(result: RunResult, *, exact_costs: bool = False) -> dict[str, Any]:
-    """Map a run to its report fields, optionally retaining Decimal costs."""
+def run_to_dict(
+    result: RunResult, *, exact_costs: bool = False, exact_latency: bool = False
+) -> dict[str, Any]:
+    """Map a run to report fields, optionally using Decimal for costs and oversized totals."""
+    total_latency: float | Decimal = result.total_latency_ms
+    if (
+        exact_latency
+        and math.isinf(total_latency)
+        and all(math.isfinite(case.latency_ms) for case in result.results)
+    ):
+        total_latency = terminating_decimal(result._exact_total_latency_ms())
     payload: dict[str, Any] = {
         "suite_name": result.suite_name,
         "config_name": result.config_name,
         "mean_score": result.mean_score,
         "pass_rate": result.pass_rate,
-        "total_latency_ms": result.total_latency_ms,
+        "total_latency_ms": total_latency,
         "mean_latency_ms": result.mean_latency_ms,
         "p95_latency_ms": result.p95_latency_ms,
         "total_prompt_tokens": result.total_prompt_tokens,
@@ -1472,7 +1487,7 @@ def _html_run_row(result: RunResult, mean_score: str) -> str:
 def _text_usage(result: RunResult, label: str) -> list[str]:
     return [
         f"{label}_mean_latency_ms={result.mean_latency_ms:.6f}",
-        f"{label}_p95_latency_ms={result.p95_latency_ms:.6f}",
+        f"{label}_p95_latency_ms={_fmt_at(result.p95_latency_ms, 6)}",
         f"{label}_total_tokens={result.total_tokens}",
         f"{label}_cached_cases={result.n_cached}",
     ]
@@ -1809,7 +1824,7 @@ def _dumps_comparison(payload: dict[str, Any]) -> str:
 
 
 def _dumps_report(payload: dict[str, Any], *, allow_nan: bool) -> str:
-    """Emit Decimal costs as JSON numbers with their original precision."""
+    """Emit Decimals as JSON numbers with their original precision."""
     amounts: dict[str, str] = {}
 
     def encode_amount(value: object) -> str:

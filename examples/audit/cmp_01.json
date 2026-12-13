@@ -413,7 +413,7 @@
   "ttest_stat": 0.5516772843673704,
   "ttest_df": 7.0,
   "ttest_p": 0.5983311559987461,
-  "cohens_dz": 0.1950473744013735,
+  "cohens_dz": 0.19504737440137349,
   "effect_size_label": "negligible",
   "wins": 2,
   "losses": 1,

@@ -60,7 +60,7 @@ def test_cli_accepts_a_budget_equal_to_the_saved_subfloat_cost(
     assert main([*command, "0"]) == 1
     assert "FAIL cost:" in capsys.readouterr().out
     cost = json.loads(output.read_text(), parse_float=Decimal)["cost"]["usd"]
-    assert Fraction(cost) == Fraction(5e-324) / 1000
+    assert cost == Decimal("5e-327")
     assert main([*command, str(cost)]) == 0
     assert "PASS cost:" in capsys.readouterr().out
     assert main([*command, "5e-324"]) == 0

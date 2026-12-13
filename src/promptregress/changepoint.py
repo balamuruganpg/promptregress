@@ -454,7 +454,7 @@ def _score_of(record: Mapping[str, Any], record_index: int) -> int | float | Non
     metrics = record.get("metrics")
     if not isinstance(metrics, Mapping) or "mean_score" not in metrics:
         return None
-    raw = metrics["mean_score"]
+    raw: object = metrics["mean_score"]
     where = _where(record, record_index)
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         raise ValueError(f"{where}: mean_score must be a finite number")

@@ -91,7 +91,9 @@ def suite_from_mapping(data: Any, default_name: str) -> Suite:
     return _finish(name, description, cases, scoring)
 
 
-def strip_utf8_bom_text(text: str, *, backslash_escapes: bool = True) -> str:
+def strip_utf8_bom_text(
+    text: str, *, backslash_escapes: bool = True, yaml_comments: bool = False
+) -> str:
     """Strip leading and per-line residual ``U+FEFF`` characters.
 
     ``utf-8-sig`` removes one leading UTF-8 BOM on decode. A second BOM
@@ -121,6 +123,9 @@ def strip_utf8_bom_text(text: str, *, backslash_escapes: bool = True) -> str:
       as ``"C:\\\\temp\\\\"`` ends at the quote after the trailing
       backslash; treating that ``\\"`` as an escape would keep a later
       line-leading BOM and rename the next case id to ``\\ufeff…``.
+
+    YAML callers pass ``yaml_comments=True`` so quotes inside comments
+    leave the quote state of the next line unchanged.
     """
     text = text.lstrip("\ufeff")
     if "\ufeff" not in text:
@@ -157,6 +162,8 @@ def strip_utf8_bom_text(text: str, *, backslash_escapes: bool = True) -> str:
                     in_single = False
                 index += 1
                 continue
+            if yaml_comments and char == "#" and (index == 0 or line[index - 1] in " \t"):
+                break
             if char == '"':
                 in_double = True
             elif backslash_escapes and char == "'" and _yaml_single_quote_opener(line, index):
@@ -179,7 +186,13 @@ def _yaml_single_quote_opener(line: str, index: int) -> bool:
     return line[index - 1] in " \t:,-[]{},"
 
 
-def _read_text(path: Path, *, backslash_escapes: bool = True, newline: str | None = None) -> str:
+def _read_text(
+    path: Path,
+    *,
+    backslash_escapes: bool = True,
+    newline: str | None = None,
+    yaml_comments: bool = False,
+) -> str:
     """Read a suite file as UTF-8, or raise ``SuiteError``.
 
     ``utf-8-sig`` strips a leading BOM so JSON/JSONL suites saved from
@@ -199,6 +212,7 @@ def _read_text(path: Path, *, backslash_escapes: bool = True, newline: str | Non
         return strip_utf8_bom_text(
             text,
             backslash_escapes=backslash_escapes,
+            yaml_comments=yaml_comments,
         )
     except UnicodeError as exc:
         raise SuiteError(f"Suite file {path} is not valid UTF-8: {exc}") from exc
@@ -404,7 +418,7 @@ def _load_json(path: Path) -> Suite:
 
 
 def _load_yaml(path: Path) -> Suite:
-    text = _read_text(path)
+    text = _read_text(path, yaml_comments=True)
     try:
         data = loads_strict_yaml(text)
     except RecursionError as exc:

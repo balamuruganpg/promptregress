@@ -287,11 +287,13 @@ def _cost_reason(result: RunResult, max_cost_usd: float | Decimal) -> str:
 
 def _latency_reason(result: RunResult, max_p95_latency_ms: float) -> str:
     budget = _budget_number(max_p95_latency_ms, "max_p95_latency_ms")
+    if isinstance(max_p95_latency_ms, int):
+        budget = max_p95_latency_ms
     observed = result.p95_latency_ms
     # Same rule as an invalid cost estimate: a non-finite or negative p95
     # cannot pass a set budget. ``nan > budget`` and ``-1 > budget`` are both
     # false in IEEE compare and would PASS.
-    places = _decision_places(observed, budget)
+    places = 6 if observed == budget else _decision_places(observed, budget)
     shown = _fmt_at(observed, places)
     limit = _fmt_at(budget, places)
     if not math.isfinite(observed) or observed < 0:
@@ -323,6 +325,8 @@ def _fmt(value: float) -> str:
 
 
 def _fmt_at(value: float, places: int) -> str:
+    if isinstance(value, int):
+        return f"{Decimal(value):.{places}f}"
     return f"{value:.{places}f}"
 
 
@@ -392,14 +396,14 @@ def _decision_places(left: float, right: float) -> int:
     """
     if not math.isfinite(left) or not math.isfinite(right):
         return 6
-    left_text = f"{left:.6f}"
-    right_text = f"{right:.6f}"
+    left_text = _fmt_at(left, 6)
+    right_text = _fmt_at(right, 6)
     if left_text != right_text and not _signed_zero_hides(left, right, left_text, right_text):
         return 6
     agreed: int | None = None
     for places in range(6, 360):
-        left_text = f"{left:.{places}f}"
-        right_text = f"{right:.{places}f}"
+        left_text = _fmt_at(left, places)
+        right_text = _fmt_at(right, places)
         if not _printed_agrees(left, right, left_text, right_text):
             continue
         if float(left_text) == left and float(right_text) == right:

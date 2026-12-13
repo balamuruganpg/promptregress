@@ -42,12 +42,12 @@ def test_bca_nominal_tail_stays_exact_through_the_normal_quantile() -> None:
     assert (low_min, high_min) == (1.1774e-320, 1.0)
     assert low_323 != low_min
 
-    # Controls that already agreed with the high-precision reference.
+    # Controls rounded from the high-precision reference.
     low_290, high_290 = paired_bootstrap_ci([1.0, 0.75, 0.25, 0.0], 53, 1, 1e-290, method="bca")
-    assert (low_290, high_290) == (1.5983534379779435e-287, 1.0)
+    assert (low_290, high_290) == (1.598353437978031e-287, 1.0)
     scaled = [value / 1024 for value in (1.0, 0.625, 0.375, 0.0)]
     low_309, high_309 = paired_bootstrap_ci(scaled, 53, 1, 1e-309, method="bca")
-    assert (low_309, high_309) == (2.92775738049083e-309, 0.0009765625)
+    assert (low_309, high_309) == (2.92775738048998e-309, 0.0009765625)
 
 
 def test_changepoint_text_shows_an_exact_integer_mean_shift(

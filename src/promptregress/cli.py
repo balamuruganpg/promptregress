@@ -57,7 +57,13 @@ from promptregress.cluster import FailureCluster, cluster_failures, make_embedde
 from promptregress.doctor import run_doctor
 from promptregress.drift import measure_drift, with_drift
 from promptregress.flaky import analyze_baselines, failing_cases, flaky_to_dict, format_flaky
-from promptregress.gate import GateVerdict, _fmt_precise, evaluate_gate, evaluate_run_budgets
+from promptregress.gate import (
+    GateVerdict,
+    _fmt_at,
+    _fmt_precise,
+    evaluate_gate,
+    evaluate_run_budgets,
+)
 from promptregress.history import (
     append_history,
     default_history_path,
@@ -1381,7 +1387,7 @@ def _add_budget_flags(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--max-p95-latency-ms",
-        type=float,
+        type=_parse_latency_budget,
         default=None,
         help=(
             "Fail when p95 case latency exceeds this many milliseconds. "
@@ -1545,7 +1551,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         budgets = evaluate_run_budgets(
             result,
             max_cost_usd=getattr(args, "max_cost_usd", None),
-            max_p95_latency_ms=_optional_budget(args, "max_p95_latency_ms"),
+            max_p95_latency_ms=args.max_p95_latency_ms,
         )
     except ValueError:
         # A malformed budget has always left the run reports without saving a baseline.
@@ -1677,7 +1683,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         require_significant=bool(args.require_significant),
         max_mean_drift=None if args.max_mean_drift is None else float(args.max_mean_drift),
         max_cost_usd=getattr(args, "max_cost_usd", None),
-        max_p95_latency_ms=_optional_budget(args, "max_p95_latency_ms"),
+        max_p95_latency_ms=args.max_p95_latency_ms,
     )
     failure_clusters: list[FailureCluster] | None = None
     reported_embedder: str | None = None
@@ -2165,6 +2171,15 @@ def _parse_cost_budget(value: str) -> Decimal:
         raise argparse.ArgumentTypeError(f"invalid dollar amount: {value!r}") from exc
 
 
+def _parse_latency_budget(value: str) -> int | float:
+    number = float(value)
+    if number.is_integer():
+        decimal = Decimal(value)
+        if decimal == decimal.to_integral_value():
+            return int(decimal)
+    return number
+
+
 def _optional_budget(args: argparse.Namespace, name: str) -> float | None:
     value = getattr(args, name, None)
     if value is None:
@@ -2202,7 +2217,7 @@ def _run_summary(result: RunResult) -> str:
         f"mean_score={_fmt_precise(result.mean_score)} pass_rate={result.pass_rate:.6f} "
         f"cases={result.n_cases} "
         f"mean_latency_ms={result.mean_latency_ms:.6f} "
-        f"p95_latency_ms={result.p95_latency_ms:.6f} "
+        f"p95_latency_ms={_fmt_at(result.p95_latency_ms, 6)} "
         f"total_tokens={result.total_tokens}"
     )
     if result.cost is not None:

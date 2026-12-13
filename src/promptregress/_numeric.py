@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Sequence
+from decimal import Context, Decimal
 from fractions import Fraction
 
 
@@ -11,6 +12,19 @@ def fraction_to_float(value: Fraction) -> float:
         return float(value)
     except OverflowError:
         return math.inf if value > 0 else -math.inf
+
+
+def terminating_decimal(value: Fraction) -> Decimal:
+    """Convert a rational whose denominator has only factors of 2 and 5."""
+    precision = abs(value.numerator).bit_length() + value.denominator.bit_length()
+    return Context(prec=precision).divide(Decimal(value.numerator), Decimal(value.denominator))
+
+
+def binary_units(values: Sequence[float | Fraction]) -> tuple[list[int], int]:
+    """Express binary rationals as integer multiples of one common unit."""
+    ratios = [value.as_integer_ratio() for value in values]
+    denominator = max((divisor for _, divisor in ratios), default=1)
+    return [numerator * (denominator // divisor) for numerator, divisor in ratios], denominator
 
 
 def format_fraction(value: Fraction, places: int) -> str:
