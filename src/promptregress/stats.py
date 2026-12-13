@@ -2,8 +2,10 @@
 
 import math
 import random
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Sequence
+from decimal import Context, Decimal, localcontext
 from fractions import Fraction
 from statistics import NormalDist
 from statistics import mean as exact_mean
@@ -28,6 +30,8 @@ _DIFF_SCALE_EXPONENT = 256
 _WILCOXON_EXACT_MAX_N = 20
 _CI_METHODS = {"percentile", "bca"}
 _STANDARD_NORMAL = NormalDist()
+_DECIMAL_NORMAL_LIMIT = 8
+_SQRT_TWO_PI = Decimal("2.50662827463100050241576528481104525300698674060993831662992357634229365")
 _EFFECT_SMALL = 0.2
 _EFFECT_MEDIUM = 0.5
 _EFFECT_LARGE = 0.8
@@ -204,7 +208,11 @@ def mcnemar_p_value(b: int, c: int) -> float:
         tail = min(b, c)
         total = sum(math.comb(n, index) for index in range(tail + 1))
         return min(1.0, 2.0 * total / float(2**n))
-    stat = (abs(b - c) - 1) ** 2 / n
+    try:
+        stat = (abs(b - c) - 1) ** 2 / n
+    except OverflowError:
+        # The chi-square tail rounds to zero long before the statistic overflows.
+        return 0.0
     return math.erfc(math.sqrt(stat / 2.0))
 
 
@@ -390,10 +398,7 @@ def _score_summary(
     )
     if not diffs:
         return 0.0, low, high, notes
-    mean = sum(diffs) / len(diffs) if scale == 1.0 else exact_mean(diffs)
-    # The mean can round outside the observed range.
-    smallest, largest = min(diffs), max(diffs)
-    return min(largest, max(smallest, mean)) / scale, low, high, notes
+    return exact_mean(diffs) / scale, low, high, notes
 
 
 def _judge_agreements(baseline: RunResult, candidate: RunResult) -> tuple[JudgeAgreement, ...]:
@@ -439,7 +444,7 @@ def _mean_confidence_interval(
     rng = random.Random(seed)
     totals = sorted(sum(units[rng.randrange(width)] for _ in units) for _ in range(n_boot))
     if method == "bca":
-        adjusted, fallback = _bca_percentiles(units, totals, denominator, tail, _TIE_EPS * scale)
+        adjusted, fallback = _bca_percentiles(units, totals, tail)
         if adjusted is None:
             notes.append(f"BCa fell back to percentile: {fallback}.")
         else:
@@ -455,41 +460,96 @@ def _mean_confidence_interval(
 def _bca_percentiles(
     units: list[int],
     totals: list[int],
-    denominator: int,
     tail: Fraction,
-    tie_eps: float,
 ) -> tuple[tuple[Fraction, Fraction] | None, str]:
     n = len(units)
     if n < 3:
         return None, "n<3"
 
-    tie_numerator, tie_divisor = tie_eps.as_integer_ratio()
-    tie_units = tie_numerator * denominator
-    if (max(units) - min(units)) * tie_divisor <= tie_units:
+    if min(units) == max(units):
         return None, "constant diffs"
 
     total = sum(units)
-    proportion = _bias_correction_proportion(totals, total, tie_units * n // tie_divisor)
-    if proportion <= 0.0 or proportion >= 1.0:
+    proportion = _bias_correction_proportion(totals, total)
+    if not 0 < proportion < 1:
         return None, "degenerate bias correction"
 
-    acceleration = _jackknife_acceleration(units, total)
-    if proportion == 0.5 and acceleration == 0.0:
+    moment_ratio = _jackknife_moment_ratio(units, total)
+    if proportion == Fraction(1, 2) and not moment_ratio:
         return (tail, 1 - tail), ""
 
     if not tail:
         return None, "degenerate acceleration mapping"
-    z0 = _STANDARD_NORMAL.inv_cdf(proportion)
+    z0 = _STANDARD_NORMAL.inv_cdf(float(proportion))
     # Keep the nominal tail exact. float(tail) is subnormal for alpha near
     # 1e-320, and that rounding can push a positive endpoint down to zero.
     z_lo = _inverse_normal_cdf(tail)
-    # Normal quantiles are symmetric, even when float(1 - tail) is 1.0.
-    z_hi = -z_lo
-    a1 = _bca_adjusted_alpha(z0, acceleration, z_lo)
-    a2 = _bca_adjusted_alpha(z0, acceleration, z_hi)
-    if a1 is None or a2 is None or a1 > a2:
+    if max(abs(z0), abs(z_lo)) <= _DECIMAL_NORMAL_LIMIT:
+        adjusted = _decimal_bca_percentiles(proportion, tail, moment_ratio, z0, z_lo)
+    else:
+        acceleration = math.sqrt(abs(moment_ratio)) / 6.0
+        if moment_ratio < 0:
+            acceleration = -acceleration
+        low = _bca_adjusted_alpha(z0, acceleration, z_lo)
+        # Normal quantiles are symmetric, even when float(1 - tail) is 1.0.
+        high = _bca_adjusted_alpha(z0, acceleration, -z_lo)
+        adjusted = None if low is None or high is None else (low, high)
+    if adjusted is None or adjusted[0] > adjusted[1]:
         return None, "degenerate acceleration mapping"
-    return (a1, a2), ""
+    return adjusted, ""
+
+
+def _decimal_bca_percentiles(
+    proportion: Fraction, tail: Fraction, moment_ratio: Fraction, z0_guess: float, z_lo_guess: float
+) -> tuple[Fraction, Fraction] | None:
+    # A binary64 rank can change the sign when interpolation cancels two
+    # opposite-signed resample means. Carry extra digits through the mapping.
+    with localcontext(Context(prec=64)):
+        z0 = _decimal_normal_quantile(proportion, z0_guess)
+        z_lo = _decimal_normal_quantile(tail, z_lo_guess)
+        ratio = _as_decimal(moment_ratio)
+        acceleration = abs(ratio).sqrt().copy_sign(ratio) / 6
+        adjusted = []
+        for z_crit in (z_lo, -z_lo):
+            numer = z0 + z_crit
+            denom = 1 - acceleration * numer
+            if not denom:
+                return None
+            z = z0 + numer / denom
+            if abs(z) <= _DECIMAL_NORMAL_LIMIT:
+                adjusted_tail = Fraction(_decimal_normal_cdf(-abs(z)))
+            else:
+                adjusted_tail = _normal_tail_fraction(float(abs(z)))
+            adjusted.append(1 - adjusted_tail if z > 0 else adjusted_tail)
+        return adjusted[0], adjusted[1]
+
+
+def _as_decimal(value: Fraction) -> Decimal:
+    return Decimal(value.numerator) / Decimal(value.denominator)
+
+
+def _decimal_normal_quantile(probability: Fraction, guess: float) -> Decimal:
+    target = _as_decimal(probability)
+    z = Decimal(guess)
+    # Starting with the binary64 quantile, Newton steps recover the extra digits.
+    for _ in range(3):
+        z -= (_decimal_normal_cdf(z) - target) * _SQRT_TWO_PI * (z * z / 2).exp()
+    return z
+
+
+def _decimal_normal_cdf(z: Decimal) -> Decimal:
+    # Integrate the Taylor series of exp(-t**2 / 2) from 0 to z.
+    # At |z| <= 8 the intermediate terms leave ample precision in 64 digits.
+    integral = term = z
+    exponent = -z * z / 2
+    order = 1
+    while True:
+        term *= exponent / order
+        updated = integral + term / (2 * order + 1)
+        if updated == integral:
+            return Decimal("0.5") + integral / _SQRT_TWO_PI
+        integral = updated
+        order += 1
 
 
 def _inverse_normal_cdf(probability: Fraction) -> float:
@@ -580,16 +640,15 @@ def _far_tail_normal_quantile(log_probability: float) -> float:
     return -(num / den)
 
 
-def _jackknife_acceleration(units: list[int], total: int) -> float:
+def _jackknife_moment_ratio(units: list[int], total: int) -> Fraction:
     # For a mean, each jackknife deviation is proportional to x_i - mean.
-    # The common factor cancels. Square the moment ratio before converting
-    # to float so very large integer moments cannot overflow.
+    # The common factor cancels. Keep the signed square of the moment ratio
+    # exact until it is converted to the precision used for the normal mapping.
     n = len(units)
     deviations = [n * item - total for item in units]
     sum_sq = sum(item**2 for item in deviations)
     sum_cubed = sum(item**3 for item in deviations)
-    magnitude = math.sqrt(sum_cubed**2 / sum_sq**3) / 6.0
-    return -magnitude if sum_cubed < 0 else magnitude
+    return Fraction(sum_cubed * abs(sum_cubed), sum_sq**3)
 
 
 def _bca_adjusted_alpha(z0: float, acceleration: float, z_crit: float) -> Fraction | None:
@@ -624,22 +683,16 @@ def _normal_tail_fraction(z: float) -> Fraction:
     return Fraction(math.exp(log_tail / 4.0)) ** 4
 
 
-def _bias_correction_proportion(totals: list[int], total: int, tie_eps: int) -> float:
+def _bias_correction_proportion(totals: list[int], total: int) -> Fraction:
     """Share of resample totals below the observed total, with a half-count on ties.
 
     A raw ``#{θ* < θ̂} / B`` is pulled away from 1/2 when many replicates land
     on the sample mean, which is common for small discrete score diffs. Counting
     ties as half keeps z0 near 0 on symmetric data.
     """
-    n_less = 0
-    n_equal = 0
-    for sample_total in totals:
-        delta = sample_total - total
-        if delta < -tie_eps:
-            n_less += 1
-        elif abs(delta) <= tie_eps:
-            n_equal += 1
-    return (n_less + 0.5 * n_equal) / len(totals)
+    n_less = bisect_left(totals, total)
+    n_at_most = bisect_right(totals, total, lo=n_less)
+    return Fraction(n_less + n_at_most, 2 * len(totals))
 
 
 def _signed_rank_values(values: list[float]) -> list[float]:
