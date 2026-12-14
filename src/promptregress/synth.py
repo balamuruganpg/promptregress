@@ -557,7 +557,7 @@ def _render_suite(suite: Suite, suffix: str) -> str:
             json.dumps(case_to_dict(case), ensure_ascii=False, allow_nan=False)
             for case in suite.cases
         ]
-        # splitlines() in the loader also recognises these Unicode separators.
+        # Escape Unicode separators for readers that use splitlines().
         body = "\n".join(lines)
         for separator in ("\u2028", "\u2029", "\u0085"):
             body = body.replace(separator, f"\\u{ord(separator):04x}")

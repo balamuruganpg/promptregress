@@ -4,6 +4,8 @@ import csv
 import io
 import json
 import math
+import re
+from bisect import bisect_left
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -91,99 +93,95 @@ def suite_from_mapping(data: Any, default_name: str) -> Suite:
     return _finish(name, description, cases, scoring)
 
 
+_CHUNK_BOM = re.compile(r"(?<=[\r\n])\ufeff+")
+
+
 def strip_utf8_bom_text(
     text: str, *, backslash_escapes: bool = True, yaml_comments: bool = False
 ) -> str:
-    """Strip leading and per-line residual ``U+FEFF`` characters.
+    """Remove residual BOMs at the start of CR, LF, or CRLF lines.
 
-    ``utf-8-sig`` removes one leading UTF-8 BOM on decode. A second BOM
-    (utf-8-sig re-save) stays as a leading ``U+FEFF``. Concatenating
-    Windows-saved chunks leaves ``U+FEFF`` at the start of later lines.
-    Both must go before JSON/YAML/CSV parse so keys and case ids are not
-    renamed to ``\\ufeff…``.
-
-    Line-leading ``U+FEFF`` inside a quoted region is kept: CSV and YAML
-    quoted scalars may continue on the next physical line, and a
-    legitimate ZWNBSP (or pasted ``U+FEFF``) at the start of that
-    continuation must not be deleted. Quote state must survive escapes
-    used by those formats.
-
-    ``backslash_escapes`` selects the quote dialect:
-
-    - ``True`` (JSON / YAML / pretty-printed reports): inside double
-      quotes, ``\\`` escapes the next character (so ``\\"`` does not end
-      the region). Treating only CSV ``""`` as an escape desynchronises
-      on model output that contains a quote, so a later chunk BOM is
-      kept (JSON ``loads`` fails) or an in-field ``U+FEFF`` is deleted.
-      YAML single-quoted scalars are tracked too (``''`` escapes a
-      quote; backslash is literal). An opener ``'`` is recognised only
-      after a token boundary so a plain-scalar apostrophe (``it's``)
-      does not leave quote-state open and hide a later chunk BOM.
-    - ``False`` (CSV): only ``""`` escapes a double quote. A field such
-      as ``"C:\\\\temp\\\\"`` ends at the quote after the trailing
-      backslash; treating that ``\\"`` as an escape would keep a later
-      line-leading BOM and rename the next case id to ``\\ufeff…``.
-
-    YAML callers pass ``yaml_comments=True`` so quotes inside comments
-    leave the quote state of the next line unchanged.
+    JSON strings cannot span physical lines. CSV (``backslash_escapes=False``)
+    and YAML (``yaml_comments=True``) preserve BOMs inside quoted fields.
     """
     text = text.lstrip("\ufeff")
     if "\ufeff" not in text:
         return text
+    if yaml_comments:
+        return _strip_yaml_chunk_boms(text)
+    if not backslash_escapes:
+        return _strip_csv_chunk_boms(text)
+    return _CHUNK_BOM.sub("", text)
+
+
+def _strip_csv_chunk_boms(text: str) -> str:
     parts: list[str] = []
-    in_double = False
-    in_single = False
-    for line in text.splitlines(keepends=True):
-        if not in_double and not in_single:
+    quoted = False
+    for line in io.StringIO(text, newline=""):
+        field_start = not quoted
+        if field_start:
             line = line.lstrip("\ufeff")
         index = 0
-        length = len(line)
-        while index < length:
+        while index < len(line):
             char = line[index]
-            if in_double:
-                # JSON/YAML: backslash escapes the next character.
-                if backslash_escapes and char == "\\" and index + 1 < length:
+            if quoted and char == '"':
+                if line.startswith('""', index):
                     index += 2
                     continue
-                # CSV: doubled quote is a literal quote.
-                if char == '"' and index + 1 < length and line[index + 1] == '"':
-                    index += 2
-                    continue
-                if char == '"':
-                    in_double = False
-                index += 1
-                continue
-            if in_single:
-                # YAML single-quoted: '' is an escaped quote; \\ is literal.
-                if char == "'" and index + 1 < length and line[index + 1] == "'":
-                    index += 2
-                    continue
-                if char == "'":
-                    in_single = False
-                index += 1
-                continue
-            if yaml_comments and char == "#" and (index == 0 or line[index - 1] in " \t"):
-                break
-            if char == '"':
-                in_double = True
-            elif backslash_escapes and char == "'" and _yaml_single_quote_opener(line, index):
-                in_single = True
+                quoted = False
+            elif not quoted:
+                quoted = field_start and char == '"'
+                field_start = char == ","
             index += 1
         parts.append(line)
     return "".join(parts)
 
 
-def _yaml_single_quote_opener(line: str, index: int) -> bool:
-    """True when ``'`` at ``index`` can open a YAML single-quoted scalar.
+def _strip_yaml_chunk_boms(text: str) -> str:
+    removed: dict[int, str] = {}
+    offset = 0
 
-    Plain scalars often contain apostrophes (``it's``). Those must not
-    toggle quote-state, or a later mid-file BOM would be kept. A real
-    opener sits after whitespace or a YAML token boundary (``:``, ``-``,
-    flow indicators).
-    """
-    if index == 0:
-        return True
-    return line[index - 1] in " \t:,-[]{},"
+    def remove(match: re.Match[str]) -> str:
+        nonlocal offset
+        removed[match.start() - offset] = match[0]
+        offset += len(match[0])
+        return ""
+
+    cleaned = _CHUNK_BOM.sub(remove, text)
+    if not removed:
+        return text
+
+    # Scan with chunk BOMs removed so keys, indentation, and separators tokenize
+    # normally. Only single- and double-quoted scalar tokens keep their BOMs.
+    scan_text = cleaned
+    while True:
+        quoted_spans: list[tuple[int, int]] = []
+        try:
+            for token in yaml.scan(scan_text, Loader=yaml.SafeLoader):
+                if isinstance(token, yaml.ScalarToken) and token.style in {"'", '"'}:
+                    quoted_spans.append((token.start_mark.index, token.end_mark.index))
+            break
+        except yaml.scanner.ScannerError as exc:
+            if exc.problem != "found unexpected document separator" or exc.problem_mark is None:
+                break  # The loader will report the syntax error.
+            position = exc.problem_mark.index
+            if position not in removed:
+                break
+            # A BOM can shield --- or ... inside a quoted scalar. Mask the
+            # separator for scanning only and keep offsets into cleaned intact.
+            scan_text = scan_text[:position] + "_" + scan_text[position + 1 :]
+        except yaml.YAMLError:
+            break
+
+    starts = [start for start, _ in quoted_spans]
+    parts: list[str] = []
+    last = 0
+    for position, bom in removed.items():
+        span = bisect_left(starts, position) - 1
+        if span >= 0 and position < quoted_spans[span][1]:
+            parts.extend((cleaned[last:position], bom))
+            last = position
+    return "".join(parts) + cleaned[last:]
 
 
 def _read_text(
@@ -202,9 +200,8 @@ def _read_text(
     and mid-file line-leading BOMs (concatenated Windows chunks) are
     stripped too so ``json.loads`` / CSV headers / YAML keys stay clean.
 
-    CSV callers pass ``backslash_escapes=False`` so a trailing backslash
-    in a quoted field does not desynchronise BOM stripping, and ``newline=""``
-    to preserve CR and CRLF inside quoted fields.
+    CSV callers select its quote dialect with ``backslash_escapes=False``
+    and use ``newline=""`` to preserve CR and CRLF inside quoted fields.
     """
     try:
         with path.open(encoding="utf-8-sig", newline=newline) as handle:
@@ -436,10 +433,7 @@ def _load_yaml(path: Path) -> Suite:
 def _load_jsonl(path: Path) -> Suite:
     text = _read_text(path)
     cases: list[Case] = []
-    for line_number, line in enumerate(text.splitlines(), start=1):
-        # Per-line residual BOM: concatenating Windows-saved JSONL chunks
-        # leaves U+FEFF at the start of later lines after the file-level strip.
-        line = line.lstrip("\ufeff")
+    for line_number, line in enumerate(text.split("\n"), start=1):
         if not line.strip():
             continue
         try:

@@ -680,8 +680,8 @@ def _selected_document(data: object, suite: Suite, case_ids: Sequence[str]) -> d
 
 def _render_jsonl(text: str, case_ids: Sequence[str]) -> str:
     by_id: dict[str, Any] = {}
-    for line_number, line in enumerate(text.splitlines(), start=1):
-        stripped = line.strip().lstrip("\ufeff")
+    for line_number, line in enumerate(text.split("\n"), start=1):
+        stripped = line.strip()
         if stripped == "":
             continue
         try:
@@ -703,7 +703,7 @@ def _render_jsonl(text: str, case_ids: Sequence[str]) -> str:
             lines.append(json.dumps(item, ensure_ascii=False, allow_nan=False))
         except (TypeError, ValueError) as exc:
             raise ValueError(f"cannot serialize case {case_id!r}: {exc}") from exc
-    # splitlines() in the loader also recognises these Unicode separators.
+    # Escape Unicode separators for readers that use splitlines().
     body = "\n".join(lines)
     for separator in ("\u2028", "\u2029", "\u0085"):
         body = body.replace(separator, f"\\u{ord(separator):04x}")

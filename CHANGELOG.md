@@ -10,6 +10,10 @@
 - A one-case run uses its recorded latency as p95, including exact integers. JSON reports can round-trip an exact latency total beyond the float range.
 - The paired t-test and Cohen’s dz preserve small means after cancellation and standard deviations whose squares underflow. The t-test also preserves two-sided probabilities just below one.
 - McNemar’s asymptotic probability rounds once at the subnormal boundary.
+- BOM cleanup follows CSV and YAML quoting rules, so a literal quote in a plain value leaves the next line’s BOM eligible for removal. CSV and JSONL preserve Unicode separators and adjacent `U+FEFF` characters inside fields.
+- Standalone Wilcoxon drops only zero differences. Standalone paired t and Cohen’s dz return signed infinite effects for constant nonzero differences, however small. The paired t-test preserves representable extreme tails with one degree of freedom.
+- Interpolated p95 preserves an exact integer between integer observations for reports and budget checks. JSON reports retain the exact latency sum above the float range even when that sum rounds to the largest finite float.
+- Run and comparison JSON report a finite mean within-case score deviation when the sum of finite deviations overflows.
 
 ## 0.15.10 — 2026-11-29
 

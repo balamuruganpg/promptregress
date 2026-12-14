@@ -78,7 +78,7 @@ def wilcoxon_signed_rank(diffs: Sequence[float]) -> tuple[float, float]:
     ``sum(t^3 - t) / 48``. All-zero input returns ``(0.0, 1.0)``.
     """
     values = _finite_values(diffs, "diffs")
-    return _wilcoxon_nonzero([item for item in values if abs(item) > _TIE_EPS])
+    return _wilcoxon_nonzero([item for item in values if item != 0.0])
 
 
 def _wilcoxon_nonzero(nonzero: Sequence[float]) -> tuple[float, float]:
@@ -104,7 +104,8 @@ def paired_ttest(diffs: Sequence[float]) -> tuple[float, float, float]:
     constant diffs return an infinite ``t`` and ``p = 0``.
     """
     values = _finite_values(diffs, "diffs")
-    t_stat, _ = _paired_effects(*binary_units(values))
+    units, _ = binary_units(values)
+    t_stat, _ = _paired_effects(units)
     return _ttest_from_stat(len(values), t_stat)
 
 
@@ -121,11 +122,12 @@ def cohens_dz(diffs: Sequence[float]) -> float:
     ``n < 2`` returns ``0.0``. Zero variance with a zero mean returns ``0.0``;
     a non-zero constant mean returns signed infinity.
     """
-    _, dz = _paired_effects(*binary_units(_finite_values(diffs, "diffs")))
+    units, _ = binary_units(_finite_values(diffs, "diffs"))
+    _, dz = _paired_effects(units)
     return dz
 
 
-def _paired_effects(units: list[int], denominator: int) -> tuple[float, float]:
+def _paired_effects(units: list[int]) -> tuple[float, float]:
     """Compute the t statistic and Cohen's dz from exact paired moments."""
     n = len(units)
     if n < 2:
@@ -133,7 +135,7 @@ def _paired_effects(units: list[int], denominator: int) -> tuple[float, float]:
     total = sum(units)
     variance_numerator = n * sum(value * value for value in units) - total * total
     if not variance_numerator:
-        if abs(Fraction(total, n * denominator)) <= _TIE_EPS:
+        if total == 0:
             return (0.0, 0.0)
         effect = math.inf if total > 0 else -math.inf
         return (effect, effect)
@@ -291,9 +293,9 @@ def compare_runs(
     discordant_c = sum(1 for row in rows if row.candidate_passed and not row.baseline_passed)
     wins, losses, ties = _outcome_counts(rows)
     # Pairing already applied the tie band in the original score units.
-    units, denominator = binary_units(diffs)
+    units, _ = binary_units(diffs)
     wilcoxon_stat, wilcoxon_p = _wilcoxon_nonzero([unit for unit in units if unit])
-    t_stat, dz = _paired_effects(units, denominator)
+    t_stat, dz = _paired_effects(units)
     ttest_stat, ttest_df, ttest_p = _ttest_from_stat(len(diffs), t_stat)
     slices = _slice_summaries(rows, diffs, n_boot=n_boot, seed=seed, alpha=alpha, method=ci_method)
     return Comparison(
@@ -660,6 +662,13 @@ def _student_t_two_sided_p(t_stat: float, df: float) -> float:
         return 0.0
     if t_stat == 0.0:
         return 1.0
+    if df == 1.0:
+        # Student's t with one degree of freedom is Cauchy. Its far tail
+        # decays as 1 / |t|, so the squared beta argument can underflow first.
+        magnitude = abs(t_stat)
+        if magnitude <= 1.0:
+            return 1.0 - 2.0 * math.atan(magnitude) / math.pi
+        return 2.0 * math.atan2(1.0, magnitude) / math.pi
     ratio = abs(t_stat) / math.sqrt(df)
     a = df / 2.0
     if ratio <= 1.0:

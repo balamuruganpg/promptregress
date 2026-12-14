@@ -324,8 +324,7 @@ def load_calibration_jsonl(path: str | Path) -> list[CalibrationExample]:
         text = strip_utf8_bom_text(Path(path).read_text(encoding="utf-8-sig"))
     except UnicodeError as exc:
         raise ValueError(f"{path}: not valid UTF-8: {exc}") from exc
-    for line_number, raw in enumerate(text.splitlines(), start=1):
-        raw = raw.lstrip("\ufeff")
+    for line_number, raw in enumerate(text.split("\n"), start=1):
         if raw.strip() == "":
             continue
         try:

@@ -42,12 +42,18 @@ def format_fraction(value: Fraction, places: int) -> str:
 
 
 def linear_percentile(
-    ordered: Sequence[int | float], probability: Fraction | float, *, divisor: int | Fraction = 1
-) -> float:
+    ordered: Sequence[int | float],
+    probability: Fraction | float,
+    *,
+    divisor: int | Fraction = 1,
+    preserve_integer: bool = False,
+) -> int | float:
     """Interpolate sorted values at rank ``probability * (n - 1)``.
 
     Integer resample totals can share a divisor to restore the original
-    units and round once after interpolation.
+    units and round once after interpolation. With ``preserve_integer``,
+    interpolation of integer observations can return an integer to avoid
+    rounding an integral result.
     """
     rank = Fraction(probability) * (len(ordered) - 1)
     low_index, high_index = math.floor(rank), math.ceil(rank)
@@ -60,4 +66,14 @@ def linear_percentile(
     ):
         return low * float(1 - weight) + high * float(weight)
     start, end = Fraction(low), Fraction(high)
-    return fraction_to_float((start + (end - start) * weight) / divisor)
+    interpolated = (start + (end - start) * weight) / divisor
+    rounded = fraction_to_float(interpolated)
+    if (
+        preserve_integer
+        and isinstance(low, int)
+        and isinstance(high, int)
+        and interpolated.denominator == 1
+        and interpolated.numerator != rounded
+    ):
+        return interpolated.numerator
+    return rounded

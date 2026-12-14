@@ -228,12 +228,15 @@ class RunResult:
     def p95_latency_ms(self) -> int | float:
         """95th percentile of per-case latency, linear interpolation.
 
-        An empty run is ``0``. One case returns that case's latency.
+        An empty run is ``0``. One case returns that case's latency. An
+        integral p95 between integer observations retains all its digits.
         """
+        if not self.results:
+            return 0.0
         if len(self.results) == 1:
             return self.results[0].latency_ms
         latencies = sorted(result.latency_ms for result in self.results)
-        return linear_percentile(latencies, Fraction(19, 20)) if latencies else 0.0
+        return linear_percentile(latencies, Fraction(19, 20), preserve_integer=True)
 
     @property
     def total_prompt_tokens(self) -> int:
@@ -265,7 +268,10 @@ class RunResult:
         """Mean of the per-case population score sds. An empty run is ``0``."""
         if not self.results:
             return 0.0
-        return sum(result.score_sd for result in self.results) / len(self.results)
+        average = sum(result.score_sd for result in self.results) / len(self.results)
+        if math.isfinite(average):
+            return average
+        return mean(result.score_sd for result in self.results)
 
     def by_id(self) -> dict[str, CaseResult]:
         """Map case id to result. Later duplicates overwrite earlier ones."""

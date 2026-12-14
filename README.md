@@ -35,6 +35,8 @@ The demo deliberately exits **1**: the shorter prompt loses required details. Ru
 
 In `0.15.10`, outputs need distinct paths and `.promptregress/history.jsonl` is reserved for history. This includes the file derived from `run --save-baseline`. `compare` checks these paths before calling providers and produces the same seeded interval when cases are reordered. `synth` writes atomically, `init` stages both scaffold files before replacing them, and atomic replacements preserve existing file permissions. See the [changelog](CHANGELOG.md) for the ranking, report-reading, and precision fixes.
 
+Suite loaders accept JSON, YAML, CSV, and JSONL. CSV and JSONL preserve Unicode separators such as `U+2028` inside fields. BOM cleanup uses physical line boundaries and preserves `U+FEFF` in quoted CSV and YAML continuations.
+
 [Walk through your first suite →](docs/GUIDE.md) · [Browse example suites →](examples/README.md) · [Open the sample HTML report →](docs/examples/report.html)
 
 ## Verified demo
@@ -233,7 +235,7 @@ Expand a topic for its command, real output, formulas, and limits.
 
 Cases pair by id (mismatched ids error). Bootstrap resamples case-level diffs with replacement; percentile method with linear interpolation at rank `p/100 × (n_boot − 1)`; default 2000 resamples, seed 13, 95% CI (`alpha=0.05`).
 
-The comparison and its tag slices keep the original score subtraction exact through the bootstrap. The BCa method retains extra precision in its tail probabilities through interpolation. The paired t-test and Cohen’s dz preserve cancelling sums and tiny variances.
+The comparison and its tag slices keep the original score subtraction exact through the bootstrap. The BCa method retains extra precision in its tail probabilities through interpolation. The paired t-test and Cohen’s dz preserve cancelling sums and tiny variances. The standalone functions give a signed infinite effect for constant nonzero differences. Standalone Wilcoxon discards only zeros. The paired t-test preserves representable two-sided tails with one degree of freedom.
 
 McNemar on pass/fail: `b` = baseline pass / candidate fail, `c` = the reverse. `b == c` → p = 1. When `b + c < 25`, exact two-sided binomial `Binomial(b+c, 0.5)`; else continuity-corrected χ² with `erfc(√(χ²/2))`.
 
@@ -317,7 +319,7 @@ scores, score, passed = score_case(case, output, context=context)
 
 `--max-cost-usd` and `--max-p95-latency-ms` fail the gate when the candidate's estimated cost or p95 case latency is above the budget. Cost uses `--pricing`. An equal value passes. Leaving a flag unset skips that check. `run` applies the same two limits to its single run.
 
-JSON and YAML pricing files retain the exact decimal rates for the cost calculation and CLI budget check. In a one-case run, p95 is the case’s recorded latency, including an integer from a saved report. If the sum of finite case latencies exceeds the float range, the JSON report writes the exact total as a JSON number and can be loaded again.
+JSON and YAML pricing files retain the exact decimal rates for the cost calculation and CLI budget check. In a one-case run, p95 is the recorded case latency. For multiple cases, linear interpolation at rank `0.95 × (n − 1)` preserves an integral p95 between integer observations for budget checks and reports. If the exact sum of finite case latencies exceeds the float range, the JSON report writes that sum as a JSON number, including when it would round to the largest finite float. The stability section of run and comparison JSON reports the mean of the per-case score standard deviations, including when the sum of those deviations exceeds the float range.
 
 | Provider | Behavior |
 | --- | --- |

@@ -3,6 +3,7 @@
 import html
 import json
 import math
+import sys
 from collections import Counter
 from collections.abc import Sequence
 from decimal import Decimal
@@ -787,13 +788,16 @@ def run_to_dict(
     result: RunResult, *, exact_costs: bool = False, exact_latency: bool = False
 ) -> dict[str, Any]:
     """Map a run to report fields, optionally using Decimal for costs and oversized totals."""
-    total_latency: float | Decimal = result.total_latency_ms
+    rounded_total = result.total_latency_ms
+    total_latency: float | Decimal = rounded_total
     if (
         exact_latency
-        and math.isinf(total_latency)
+        and abs(rounded_total) >= sys.float_info.max
         and all(math.isfinite(case.latency_ms) for case in result.results)
     ):
-        total_latency = terminating_decimal(result._exact_total_latency_ms())
+        exact_total = result._exact_total_latency_ms()
+        if abs(exact_total) > sys.float_info.max:
+            total_latency = terminating_decimal(exact_total)
     payload: dict[str, Any] = {
         "suite_name": result.suite_name,
         "config_name": result.config_name,
@@ -1550,7 +1554,7 @@ def _markdown_usage(comparison: Comparison) -> list[str]:
 def _usage_row(result: RunResult) -> str:
     return (
         f"| {_cell(result.config_name)} | {result.mean_latency_ms:.6f} | "
-        f"{result.p95_latency_ms:.6f} | {result.total_tokens} | {result.n_cached} |"
+        f"{_fmt_at(result.p95_latency_ms, 6)} | {result.total_tokens} | {result.n_cached} |"
     )
 
 
@@ -1649,7 +1653,7 @@ def _html_usage_row(result: RunResult) -> str:
         "<tr>"
         f"<td>{_html(result.config_name)}</td>"
         f'<td class="num">{_num(result.mean_latency_ms)}</td>'
-        f'<td class="num">{_num(result.p95_latency_ms)}</td>'
+        f'<td class="num">{_fmt_at(result.p95_latency_ms, 6)}</td>'
         f'<td class="num">{result.total_tokens}</td>'
         f'<td class="num">{result.n_cached}</td>'
         "</tr>"
