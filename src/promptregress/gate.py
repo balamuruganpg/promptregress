@@ -28,7 +28,7 @@ class GateRule:
     require_significant: bool = False
     max_mean_drift: float | None = None
     max_cost_usd: float | Decimal | None = None
-    max_p95_latency_ms: float | None = None
+    max_p95_latency_ms: float | Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -47,7 +47,7 @@ def evaluate_gate(
     *,
     max_mean_drift: float | None = None,
     max_cost_usd: float | Decimal | None = None,
-    max_p95_latency_ms: float | None = None,
+    max_p95_latency_ms: float | Decimal | None = None,
     rule: GateRule | None = None,
 ) -> GateVerdict:
     """Decide whether a candidate is allowed to replace the baseline.
@@ -79,8 +79,10 @@ def evaluate_gate(
     negative ``usd`` fails a set cost budget. Latency uses
     ``RunResult.p95_latency_ms``. A non-finite or negative p95 fails a set
     latency budget. An equal finite non-negative cost or an equal finite
-    non-negative p95 passes. A greater value fails. The reason names the
-    numbers, for example ``cost $1.500000 exceeds budget $1.000000`` and
+    non-negative p95 passes. A greater value fails. A ``Decimal`` latency
+    budget is the supplied value and is not rounded to binary64 before that
+    comparison. The reason names the numbers, for example
+    ``cost $1.500000 exceeds budget $1.000000`` and
     ``p95 latency 120.000000ms exceeds budget 100.000000ms``.
 
     ``max_regression`` and ``min_candidate_pass_rate`` must be finite numbers.
@@ -175,7 +177,7 @@ def evaluate_run_budgets(
     result: RunResult,
     *,
     max_cost_usd: float | Decimal | None = None,
-    max_p95_latency_ms: float | None = None,
+    max_p95_latency_ms: float | Decimal | None = None,
 ) -> GateVerdict:
     """Cost and latency checks for a single run.
 
@@ -196,7 +198,7 @@ def budget_reasons(
     result: RunResult,
     *,
     max_cost_usd: float | Decimal | None,
-    max_p95_latency_ms: float | None,
+    max_p95_latency_ms: float | Decimal | None,
 ) -> list[str]:
     """Reasons for the cost and latency budgets that are set.
 
@@ -285,7 +287,9 @@ def _cost_reason(result: RunResult, max_cost_usd: float | Decimal) -> str:
     return f"PASS cost: cost {shown} is within budget {limit}."
 
 
-def _latency_reason(result: RunResult, max_p95_latency_ms: float) -> str:
+def _latency_reason(result: RunResult, max_p95_latency_ms: float | Decimal) -> str:
+    if isinstance(max_p95_latency_ms, Decimal):
+        return _decimal_latency_reason(result, max_p95_latency_ms)
     budget = _budget_number(max_p95_latency_ms, "max_p95_latency_ms")
     if isinstance(max_p95_latency_ms, int):
         budget = max_p95_latency_ms
@@ -301,6 +305,65 @@ def _latency_reason(result: RunResult, max_p95_latency_ms: float) -> str:
     if observed > budget:
         return f"FAIL latency: p95 latency {shown}ms exceeds budget {limit}ms."
     return f"PASS latency: p95 latency {shown}ms is within budget {limit}ms."
+
+
+def _decimal_latency_reason(result: RunResult, budget: Decimal) -> str:
+    """Compare p95 with the exact supplied decimal, not its binary64 rounding.
+
+    ``float("9007199254740991.6")`` is ``2**53``. The text is below that
+    integer, so the gate fails when the p95 is that integer.
+    """
+    if not budget.is_finite():
+        raise ValueError("max_p95_latency_ms must be a finite number")
+    observed = result.p95_latency_ms
+    if not math.isfinite(observed) or observed < 0:
+        shown = _fmt_at(observed, 6)
+        limit = f"{budget:.6f}"
+        return f"FAIL latency: p95 latency is invalid ({shown}ms) (budget {limit}ms)."
+    amount = _latency_decimal(observed)
+    shown, limit = _format_decimal_pair(amount, budget)
+    if amount > budget:
+        return f"FAIL latency: p95 latency {shown}ms exceeds budget {limit}ms."
+    return f"PASS latency: p95 latency {shown}ms is within budget {limit}ms."
+
+
+def _latency_decimal(observed: int | float) -> Decimal:
+    """Exact p95 as a decimal.
+
+    Integers keep every digit. An integer-valued float is that integer.
+    Any other float uses its shortest round-trip, so a budget of ``0.1``
+    matches a p95 of ``0.1``.
+    """
+    if isinstance(observed, float):
+        if observed.is_integer():
+            return Decimal(int(observed))
+        return Decimal(str(observed))
+    return Decimal(observed)
+
+
+def _format_decimal_pair(left: Decimal, right: Decimal) -> tuple[str, str]:
+    """Fixed-point spellings that parse back to these decimals and keep their order."""
+    if left == right:
+        return f"{left:.6f}", f"{right:.6f}"
+    for places in range(6, 100):
+        shown = f"{left:.{places}f}"
+        limit = f"{right:.{places}f}"
+        parsed_left = Decimal(shown)
+        parsed_right = Decimal(limit)
+        if (
+            parsed_left == left
+            and parsed_right == right
+            and (parsed_left > parsed_right) == (left > right)
+        ):
+            return shown, limit
+    return _decimal_fixed(left), _decimal_fixed(right)
+
+
+def _decimal_fixed(value: Decimal) -> str:
+    text = format(value, "f")
+    if "." not in text:
+        text += ".0"
+    return text
 
 
 def _budget_number(value: float, label: str) -> float:

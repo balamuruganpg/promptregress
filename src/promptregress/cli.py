@@ -2171,13 +2171,32 @@ def _parse_cost_budget(value: str) -> Decimal:
         raise argparse.ArgumentTypeError(f"invalid dollar amount: {value!r}") from exc
 
 
-def _parse_latency_budget(value: str) -> int | float:
+def _parse_latency_budget(value: str) -> int | float | Decimal:
+    """Parse ``--max-p95-latency-ms`` without rounding onto a nearby p95.
+
+    Integral text stays an ``int``, including magnitudes above ``2**53``.
+    A non-integral decimal that ``float`` would round is a ``Decimal``.
+    A value ``float`` already preserves stays a ``float``. Non-finite text
+    stays the ``float`` the gate rejects.
+    """
     number = float(value)
+    if not math.isfinite(number):
+        return number
     if number.is_integer():
         decimal = Decimal(value)
         if decimal == decimal.to_integral_value():
             return int(decimal)
-    return number
+        # ``float`` landed on an integer this text is strictly not.
+        return decimal
+    try:
+        decimal = Decimal(value)
+    except InvalidOperation:
+        return number
+    if not decimal.is_finite() or decimal == decimal.to_integral_value():
+        return int(decimal) if decimal.is_finite() else number
+    if Decimal(number) == decimal:
+        return number
+    return decimal
 
 
 def _optional_budget(args: argparse.Namespace, name: str) -> float | None:

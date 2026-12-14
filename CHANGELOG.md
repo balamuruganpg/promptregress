@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- A non-integral `--max-p95-latency-ms` keeps the supplied decimal. A budget just below a large integer p95 no longer rounds up onto that p95 and passes. An equal value passes. An integral budget still compares as an integer.
 - Pricing preserves decimal rates from JSON and YAML, so an equal CLI cost budget passes. Unmatched quotes in YAML comments leave chunk BOMs eligible for stripping.
 - Paired comparisons keep score differences exact through the overall and per-tag bootstrap. BCa retains precision in adjusted tail probabilities through interpolation.
 - Semantic drift handles proportional vectors and preserves the direction of vectors with very small coordinates.
