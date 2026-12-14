@@ -2174,14 +2174,15 @@ def _parse_cost_budget(value: str) -> Decimal:
 def _parse_latency_budget(value: str) -> int | float | Decimal:
     """Parse ``--max-p95-latency-ms`` without rounding onto a nearby p95.
 
-    Integral text stays an ``int``, including magnitudes above ``2**53``.
-    A non-integral decimal that ``float`` would round is a ``Decimal``.
+    Integral text stays an ``int``, including magnitudes above ``2**53``
+    and above the binary64 range. A non-integral decimal that ``float``
+    would round, including one that overflows binary64, is a ``Decimal``.
     A value ``float`` already preserves stays a ``float``. Non-finite text
     stays the ``float`` the gate rejects.
     """
     number = float(value)
     if not math.isfinite(number):
-        return number
+        return _latency_above_float_range(value, number)
     if number.is_integer():
         decimal = Decimal(value)
         if decimal == decimal.to_integral_value():
@@ -2197,6 +2198,37 @@ def _parse_latency_budget(value: str) -> int | float | Decimal:
     if Decimal(number) == decimal:
         return number
     return decimal
+
+
+def _latency_above_float_range(value: str, number: float) -> int | float | Decimal:
+    """Keep a finite budget whose magnitude does not fit in binary64.
+
+    ``1e309`` is the integer ``10**309``. ``1.5e309`` is an integer value too,
+    but the spelling is not integral text, so it stays that decimal. ``inf``
+    and ``nan`` stay the floats the gate rejects.
+    """
+    try:
+        decimal = Decimal(value)
+    except InvalidOperation:
+        return number
+    if not decimal.is_finite():
+        return number
+    if _integral_latency_text(value, decimal):
+        return int(decimal)
+    return decimal
+
+
+def _integral_latency_text(value: str, decimal: Decimal) -> bool:
+    if decimal != decimal.to_integral_value():
+        return False
+    body = value.strip().replace("_", "")
+    if body[:1] in "+-":
+        body = body[1:]
+    significand = body.lower().partition("e")[0]
+    if "." not in significand:
+        return True
+    fraction = significand.split(".", 1)[1]
+    return fraction == "" or set(fraction) <= {"0"}
 
 
 def _optional_budget(args: argparse.Namespace, name: str) -> float | None:

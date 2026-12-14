@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- A finite `--max-cost-usd` or `--max-p95-latency-ms` above the binary64 range compares as that exact value. An equal cost at `2**53 + 1` prints numerals that parse back to the compared amounts.
 - A non-integral `--max-p95-latency-ms` keeps the supplied decimal. A budget just below a large integer p95 no longer rounds up onto that p95 and passes. An equal value passes. An integral budget still compares as an integer.
 - Pricing preserves decimal rates from JSON and YAML, so an equal CLI cost budget passes. Unmatched quotes in YAML comments leave chunk BOMs eligible for stripping.
 - Paired comparisons keep score differences exact through the overall and per-tag bootstrap. BCa retains precision in adjusted tail probabilities through interpolation.
