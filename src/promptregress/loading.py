@@ -8,8 +8,10 @@ import re
 from bisect import bisect_left
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import yaml
 
@@ -378,6 +380,47 @@ def _strict_object_pairs(pairs: list[tuple[Any, Any]]) -> dict[Any, Any]:
 def loads_strict_json(text: str, *, parse_float: Callable[[str], object] = float) -> Any:
     """Parse JSON, rejecting a repeated object key instead of keeping the last."""
     return json.loads(text, object_pairs_hook=_strict_object_pairs, parse_float=parse_float)
+
+
+class _JSONFloat(float):
+    """A JSON float that retains its source digits for exact numeric fields."""
+
+    source: str
+
+    def __new__(cls, text: str) -> "_JSONFloat":
+        number = super().__new__(cls, text)
+        number.source = text
+        return number
+
+
+def _dumps_with_decimals(
+    payload: dict[str, Any],
+    *,
+    indent: int | None = None,
+    ensure_ascii: bool = True,
+    allow_nan: bool = True,
+) -> str:
+    """Emit Decimals as JSON numbers with their original precision."""
+    amounts: dict[str, str] = {}
+
+    def encode_amount(value: object) -> str:
+        if not isinstance(value, Decimal) or not value.is_finite():
+            raise TypeError(f"Object of type {type(value).__name__} is not a finite JSON number")
+        # Random markers keep the replacement independent of report content.
+        marker = uuid4().hex
+        amounts[json.dumps(marker)] = str(value)
+        return marker
+
+    text = json.dumps(
+        payload,
+        indent=indent,
+        ensure_ascii=ensure_ascii,
+        allow_nan=allow_nan,
+        default=encode_amount,
+    )
+    for marker, amount in amounts.items():
+        text = text.replace(marker, amount)
+    return text
 
 
 def loads_strict_yaml(

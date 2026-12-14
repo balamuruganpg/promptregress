@@ -138,8 +138,10 @@ def test_pricing_rejects_underflow_in_json_and_yaml(tmp_path: Path) -> None:
 
         path.write_text(template.format(rate="5.0e-324"), encoding="utf-8")
         cost = estimate_cost(run, "m", load_pricing(path))
-        assert cost.usd is None and cost.note == "cost overflow for model 'm'"
-        assert not evaluate_run_budgets(replace(run, cost=cost), max_cost_usd=1.0).passed
+        expected = Fraction(count, 1000) * Fraction("5.0e-324")
+        assert cost.usd == cost.exact_usd == expected
+        assert cost.note is None
+        assert evaluate_run_budgets(replace(run, cost=cost), max_cost_usd=1.0).passed is False
 
         path.write_text(template.format(rate=f"0.0e-{digits}"), encoding="utf-8")
         cost = estimate_cost(run, "m", load_pricing(path))

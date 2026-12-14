@@ -32,14 +32,23 @@ prints it, trend warns and skips it, and changepoint reports it as non-finite.
 import json
 import math
 import os
+import sys
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, TypeGuard
 
+from promptregress._numeric import mean_latency_number
 from promptregress.gate import _distinct_column_places, _fmt_at, _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
-from promptregress.loading import DuplicateJSONKeyError, _strict_object_pairs, loads_strict_json
+from promptregress.loading import (
+    DuplicateJSONKeyError,
+    _dumps_with_decimals,
+    _JSONFloat,
+    _strict_object_pairs,
+    loads_strict_json,
+)
 from promptregress.models import Comparison, RunResult
 
 _SPARK = "▁▂▃▄▅▆▇█"
@@ -86,7 +95,7 @@ def make_run_record(
         "metrics": {
             "mean_score": result.mean_score,
             "pass_rate": result.pass_rate,
-            "mean_latency_ms": result.mean_latency_ms,
+            "mean_latency_ms": mean_latency_number(result.mean_latency_ms),
             "p95_latency_ms": result.p95_latency_ms,
             "total_tokens": result.total_tokens,
             "n_cases": result.n_cases,
@@ -120,7 +129,7 @@ def make_compare_record(
         "losses": comparison.losses,
         "ties": comparison.ties,
         "gate_passed": gate_passed,
-        "mean_latency_ms": comparison.candidate.mean_latency_ms,
+        "mean_latency_ms": mean_latency_number(comparison.candidate.mean_latency_ms),
         "p95_latency_ms": comparison.candidate.p95_latency_ms,
         "total_tokens": comparison.candidate.total_tokens,
         "n_cases": comparison.candidate.n_cases,
@@ -152,7 +161,10 @@ def append_history(record: Mapping[str, Any], path: str | Path | None = None) ->
     """
     target = default_history_path() if path is None else Path(path)
     payload = dict(record)
-    line = json.dumps(payload, ensure_ascii=False)
+    try:
+        line = json.dumps(payload, ensure_ascii=False)
+    except TypeError:
+        line = _dumps_with_decimals(payload, ensure_ascii=False)
     if "\n" in line or "\r" in line:
         raise ValueError("history record must encode as one line")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -210,7 +222,7 @@ def load_history(
         integer_error = None
         try:
             try:
-                payload = loads_strict_json(line)
+                payload = loads_strict_json(line, parse_float=_history_float)
             except (json.JSONDecodeError, DuplicateJSONKeyError):
                 raise
             except ValueError as exc:
@@ -247,6 +259,16 @@ def load_history(
         if "timestamp" in payload and not isinstance(payload["timestamp"], str):
             notes.append(f"{where}: timestamp must be a string")
         metrics = payload.get("metrics")
+        if isinstance(metrics, dict):
+            for field in ("mean_latency_ms", "p95_latency_ms"):
+                value = metrics.get(field)
+                if isinstance(value, _JSONFloat):
+                    try:
+                        exact = Decimal(value.source)
+                    except InvalidOperation:
+                        continue
+                    if exact.copy_abs() > sys.float_info.max:
+                        metrics[field] = exact
         score = metrics.get("mean_score") if isinstance(metrics, dict) else None
         if isinstance(score, float) and (
             math.isnan(score) or (warn_on_infinite_scores and math.isinf(score))
@@ -254,6 +276,11 @@ def load_history(
             notes.append(f"{where}: non-finite metrics.mean_score is skipped by trend")
         records.append(payload)
     return records, notes
+
+
+def _history_float(text: str) -> float:
+    number = float(text)
+    return _JSONFloat(text) if abs(number) >= sys.float_info.max else number
 
 
 def format_history_table(records: Sequence[Mapping[str, Any]]) -> str:

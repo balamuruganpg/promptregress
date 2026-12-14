@@ -164,15 +164,8 @@ def test_nonfinite_or_negative_cost_fails_a_set_cost_budget() -> None:
         assert any(reason.startswith("FAIL cost:") for reason in verdict.reasons)
 
 
-def test_estimate_cost_overflow_is_unknown_not_a_crash() -> None:
-    """Absurd token totals must yield an unknown cost, not ``OverflowError``.
-
-    ``estimate_cost`` multiplied token counts by prices with float arithmetic.
-    A run whose prompt token total exceeds the float range (possible via a
-    custom provider's ``TokenUsage``, or a hand-edited stored report) raised
-    ``OverflowError`` out of ``_attach_cost``, so ``run``/``compare`` exited 2
-    instead of recording unknown cost and failing a set ``--max-cost-usd``.
-    """
+def test_estimate_cost_keeps_the_exact_amount_for_oversized_token_totals() -> None:
+    """A custom provider or stored report can supply token totals beyond binary64."""
     huge = 10**400
     run = RunResult(
         suite_name="s",
@@ -192,10 +185,12 @@ def test_estimate_cost_overflow_is_unknown_not_a_crash() -> None:
         ],
     )
     estimate = estimate_cost(run, "m", {"m": ModelPrice(1.0, 1.0)})
-    assert estimate.usd is None
-    assert estimate.note is not None
-    verdict = evaluate_run_budgets(replace(run, cost=estimate), max_cost_usd=1.0)
-    assert verdict.passed is False
+    expected = huge // 1000
+    assert estimate.usd == estimate.exact_usd == expected
+    assert estimate.note is None
+    priced = replace(run, cost=estimate)
+    assert not evaluate_run_budgets(priced, max_cost_usd=1.0).passed
+    assert evaluate_run_budgets(priced, max_cost_usd=expected).passed
 
 
 def test_runner_ignores_nonfinite_provider_latency() -> None:

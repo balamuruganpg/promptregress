@@ -106,19 +106,24 @@ def estimate_cost(
         prompt_rate = price._exact_prompt or Fraction(price.prompt_per_1k)
         completion_rate = price._exact_completion or Fraction(price.completion_per_1k)
         amount = (prompt_tokens * prompt_rate + completion_tokens * completion_rate) / 1000
-        usd = float(amount)
     except (OverflowError, ValueError):
         return CostEstimate(
             model=model,
             usd=None,
             note=f"cost overflow for model {model!r}",
         )
+    usd = fraction_to_float(amount)
+    if not math.isfinite(usd):
+        exact = terminating_decimal(amount)
+        return CostEstimate(model=model, usd=exact, exact_usd=exact)
     if amount == Fraction(str(usd)):
         return CostEstimate(model=model, usd=usd)
     return CostEstimate(model=model, usd=usd, exact_usd=terminating_decimal(amount))
 
 
-def cost_delta(baseline: CostEstimate, candidate: CostEstimate) -> tuple[float | None, str | None]:
+def cost_delta(
+    baseline: CostEstimate, candidate: CostEstimate
+) -> tuple[float | Decimal | None, str | None]:
     """Candidate minus baseline, in USD.
 
     ``None`` when either side has no numeric estimate. The note joins the
@@ -131,8 +136,10 @@ def cost_delta(baseline: CostEstimate, candidate: CostEstimate) -> tuple[float |
     before = baseline.decimal_usd
     after = candidate.decimal_usd
     if before is not None and after is not None and before.is_finite() and after.is_finite():
-        return fraction_to_float(Fraction(after) - Fraction(before)), note
-    return candidate.usd - baseline.usd, note
+        exact = Fraction(after) - Fraction(before)
+        rounded = fraction_to_float(exact)
+        return (rounded if math.isfinite(rounded) else terminating_decimal(exact)), note
+    return float(candidate.usd) - float(baseline.usd), note
 
 
 def _load_json(path: Path, text: str) -> Any:

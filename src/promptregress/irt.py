@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from promptregress.gate import _column_places, _fmt_at
+from promptregress.loading import _JSONFloat as _ReportFloat
 from promptregress.loading import loads_strict_json, strip_utf8_bom_text
 from promptregress.models import CaseResult, CostEstimate, RunResult
 
@@ -112,17 +113,6 @@ class IRTResult:
     hard_threshold: float
     easy_threshold: float
     details: list[str] = field(default_factory=list)
-
-
-class _ReportFloat(float):
-    """A JSON float whose source digits are available to the cost loader."""
-
-    source: str
-
-    def __new__(cls, text: str) -> "_ReportFloat":
-        number = super().__new__(cls, text)
-        number.source = text
-        return number
 
 
 def load_run_report(path: str | Path) -> RunResult:
@@ -607,10 +597,11 @@ def _case_result(item: object, label: str, index: int) -> CaseResult:
             raise ValueError(f"{label}: results[{index}].scores must map strings to numbers")
         scores[key] = _require_finite(value, f"{label}: results[{index}].scores")
     latency = item.get("latency_ms", 0.0)
-    latency_ms = _require_finite(latency, f"{label}: results[{index}].latency_ms")
-    if isinstance(latency, int):
-        # Seconds conversion and aggregate calculations need the saved integer.
-        latency_ms = latency
+    latency_ms = (
+        latency
+        if isinstance(latency, int) and not isinstance(latency, bool)
+        else _require_finite(latency, f"{label}: results[{index}].latency_ms")
+    )
     error = item.get("error")
     if error is not None and not isinstance(error, str):
         raise ValueError(f"{label}: results[{index}].error must be a string or null")
@@ -654,20 +645,23 @@ def _parse_cost(raw: object, label: str) -> CostEstimate | None:
     if not isinstance(model, str):
         raise ValueError(f"{label}: cost.model must be a string")
     usd_raw = raw.get("usd")
+    usd: float | Decimal | None = None
     exact_usd = None
-    if usd_raw is None:
-        usd = None
-    else:
-        usd = _require_finite(usd_raw, f"{label}: cost.usd")
+    if usd_raw is not None:
         try:
             if isinstance(usd_raw, _ReportFloat):
                 exact_usd = Decimal(usd_raw.source)
-            elif isinstance(usd_raw, int):
+            elif isinstance(usd_raw, int) and not isinstance(usd_raw, bool):
                 exact_usd = Decimal(usd_raw)
         except InvalidOperation as exc:
             raise ValueError(f"{label}: cost.usd must be a finite number") from exc
-        if exact_usd == Decimal(str(usd)):
-            exact_usd = None
+        if exact_usd is not None and exact_usd.is_finite():
+            rounded = float(exact_usd)
+            usd = rounded if math.isfinite(rounded) else exact_usd
+            if isinstance(usd, float) and exact_usd == Decimal(str(usd)):
+                exact_usd = None
+        else:
+            usd = _require_finite(usd_raw, f"{label}: cost.usd")
     note = raw.get("note")
     if note is not None and not isinstance(note, str):
         raise ValueError(f"{label}: cost.note must be a string or null")

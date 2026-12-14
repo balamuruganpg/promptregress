@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from promptregress import __version__
+from promptregress._numeric import mean_latency_number
 from promptregress.ablate import ablate, ablation_to_dict, format_ablation, write_ablation_json
 from promptregress.annotations import emit_annotations, github_annotations_enabled
 from promptregress.audit import (
@@ -1712,13 +1713,13 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             )
     if args.junit_xml:
         reports[Path(args.junit_xml)] = render_compare_junit(comparison)
-    atomic_write_texts(reports)
     summary = format_text(
         comparison,
         verdict,
         failure_clusters=failure_clusters,
         embedder=reported_embedder,
     )
+    atomic_write_texts(reports)
     if encoding := getattr(sys.stdout, "encoding", None):
         summary = summary.encode(encoding, errors="backslashreplace").decode(encoding)
     print(summary, end="")
@@ -2267,7 +2268,7 @@ def _run_summary(result: RunResult) -> str:
         f"suite={result.suite_name} config={result.config_name} "
         f"mean_score={_fmt_precise(result.mean_score)} pass_rate={result.pass_rate:.6f} "
         f"cases={result.n_cases} "
-        f"mean_latency_ms={result.mean_latency_ms:.6f} "
+        f"mean_latency_ms={mean_latency_number(result.mean_latency_ms):.6f} "
         f"p95_latency_ms={_fmt_at(result.p95_latency_ms, 6)} "
         f"total_tokens={result.total_tokens}"
     )

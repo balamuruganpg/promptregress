@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Sequence
-from decimal import Context, Decimal
+from decimal import Context, Decimal, Inexact
 from fractions import Fraction
 
 
@@ -15,9 +15,24 @@ def fraction_to_float(value: Fraction) -> float:
 
 
 def terminating_decimal(value: Fraction) -> Decimal:
-    """Convert a rational whose denominator has only factors of 2 and 5."""
+    """Convert a rational exactly, raising if its decimal expansion repeats."""
     precision = abs(value.numerator).bit_length() + value.denominator.bit_length()
-    return Context(prec=precision).divide(Decimal(value.numerator), Decimal(value.denominator))
+    context = Context(prec=precision)
+    context.traps[Inexact] = True
+    try:
+        return context.divide(Decimal(value.numerator), Decimal(value.denominator))
+    except Inexact as exc:
+        raise ValueError("value has no exact finite decimal representation") from exc
+
+
+def mean_latency_number(value: float | Fraction) -> float | Decimal:
+    """Represent a mean as a number without rounding an oversized rational."""
+    if isinstance(value, float):
+        return value
+    try:
+        return terminating_decimal(value)
+    except ValueError as exc:
+        raise ValueError("mean latency has no exact finite decimal representation") from exc
 
 
 def binary_units(values: Sequence[float | Fraction]) -> tuple[list[int], int]:
@@ -38,7 +53,7 @@ def format_fraction(value: Fraction, places: int) -> str:
     ):
         quotient += 1
     whole, frac = divmod(quotient, scale)
-    return f"{sign}{whole}.{frac:0{places}d}"
+    return f"{sign}{Decimal(whole):f}.{frac:0{places}d}"
 
 
 def linear_percentile(
@@ -46,34 +61,33 @@ def linear_percentile(
     probability: Fraction | float,
     *,
     divisor: int | Fraction = 1,
-    preserve_integer: bool = False,
-) -> int | float:
+) -> float:
     """Interpolate sorted values at rank ``probability * (n - 1)``.
 
     Integer resample totals can share a divisor to restore the original
-    units and round once after interpolation. With ``preserve_integer``,
-    interpolation of integer observations can return an integer to avoid
-    rounding an integral result.
+    units and round once after interpolation.
     """
+    interpolated = interpolated_percentile(ordered, probability)
+    if isinstance(interpolated, float):
+        return interpolated / divisor
+    return fraction_to_float(interpolated / divisor)
+
+
+def interpolated_percentile(
+    ordered: Sequence[int | float], probability: Fraction | float
+) -> Fraction | float:
+    """Return the exact interpolation, retaining float ties and non-finite endpoints."""
     rank = Fraction(probability) * (len(ordered) - 1)
     low_index, high_index = math.floor(rank), math.ceil(rank)
     low, high = ordered[low_index], ordered[high_index]
     weight = rank - low_index
-    if divisor == 1 and isinstance(low, float) and low == high:
+    if isinstance(low, float) and low == high:
         return low
-    if (isinstance(low, float) and not math.isfinite(low)) or (
-        isinstance(high, float) and not math.isfinite(high)
-    ):
+    if isinstance(low, float) and not math.isfinite(low):
+        if isinstance(high, int) or math.isfinite(high):
+            return low
         return low * float(1 - weight) + high * float(weight)
+    if isinstance(high, float) and not math.isfinite(high):
+        return high
     start, end = Fraction(low), Fraction(high)
-    interpolated = (start + (end - start) * weight) / divisor
-    rounded = fraction_to_float(interpolated)
-    if (
-        preserve_integer
-        and isinstance(low, int)
-        and isinstance(high, int)
-        and interpolated.denominator == 1
-        and interpolated.numerator != rounded
-    ):
-        return interpolated.numerator
-    return rounded
+    return start + (end - start) * weight

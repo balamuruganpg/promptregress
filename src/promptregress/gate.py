@@ -255,7 +255,10 @@ def _cost_reason(result: RunResult, max_cost_usd: float | Decimal) -> str:
         budget = _budget_number(as_float, "max_cost_usd")
     else:
         exact_budget = None
-        budget = _budget_number(max_cost_usd, "max_cost_usd")
+        try:
+            budget = _budget_number(max_cost_usd, "max_cost_usd")
+        except OverflowError:
+            return _unrounded_cost_reason(result, Decimal(max_cost_usd))
     tiny_limit = f"${exact_budget:.6g}" if budget == 0.0 and exact_budget else None
     estimate = result.cost
     if estimate is None or estimate.usd is None:
@@ -266,6 +269,10 @@ def _cost_reason(result: RunResult, max_cost_usd: float | Decimal) -> str:
             detail = f"cost is unknown ({note})"
         return f"FAIL cost: {detail} (budget {tiny_limit or _usd(budget)})."
     usd = estimate.usd
+    if isinstance(usd, Decimal):
+        return _unrounded_cost_reason(
+            result, exact_budget if exact_budget is not None else Decimal.from_float(budget)
+        )
     # Non-finite or negative USD is not a valid estimate. A raw ``usd > budget``
     # compare would treat NaN / negatives as within budget.
     places = _decision_places(usd, budget)
@@ -293,7 +300,7 @@ def _cost_reason(result: RunResult, max_cost_usd: float | Decimal) -> str:
 
 
 def _unrounded_cost_reason(result: RunResult, budget: Decimal) -> str:
-    """Compare a finite decimal cost budget that does not fit in binary64."""
+    """Compare a cost and its budget in decimal when either exceeds the float range."""
     estimate = result.cost
     limit = _money(budget)
     if estimate is None or estimate.usd is None:
@@ -308,12 +315,11 @@ def _unrounded_cost_reason(result: RunResult, budget: Decimal) -> str:
     decimal_amount = estimate.decimal_usd
     assert decimal_amount is not None
     amount = usd if exact is None else exact
-    invalid = not math.isfinite(usd) or (exact is not None and not exact.is_finite()) or amount < 0
-    if invalid and (not math.isfinite(usd) or (exact is not None and not exact.is_finite())):
+    if not _is_finite_number(usd) or (exact is not None and not exact.is_finite()):
         shown = _usd_at(usd, 6)
-    else:
-        shown, limit = _money_pair(decimal_amount, budget)
-    if invalid:
+        return f"FAIL cost: cost is invalid ({shown}) (budget {limit})."
+    shown, limit = _money_pair(decimal_amount, budget)
+    if amount < 0:
         return f"FAIL cost: cost is invalid ({shown}) (budget {limit})."
     if decimal_amount > budget:
         return f"FAIL cost: cost {shown} exceeds budget {limit}."
@@ -351,15 +357,17 @@ def _usd_matches(text: str, value: Decimal) -> bool:
 
 
 def _latency_reason(result: RunResult, max_p95_latency_ms: int | float | Decimal) -> str:
+    observed = result.p95_latency_ms
     if isinstance(max_p95_latency_ms, Decimal):
-        return _decimal_latency_reason(result, max_p95_latency_ms)
+        return _decimal_latency_reason(observed, max_p95_latency_ms)
     if isinstance(max_p95_latency_ms, int) and not isinstance(max_p95_latency_ms, bool):
         if _decimal_float(Decimal(max_p95_latency_ms)) is None:
-            return _decimal_latency_reason(result, Decimal(max_p95_latency_ms))
+            return _decimal_latency_reason(observed, Decimal(max_p95_latency_ms))
     budget = _budget_number(max_p95_latency_ms, "max_p95_latency_ms")
     if isinstance(max_p95_latency_ms, int) and not isinstance(max_p95_latency_ms, bool):
         budget = max_p95_latency_ms
-    observed = result.p95_latency_ms
+    if isinstance(observed, Decimal):
+        return _decimal_latency_reason(observed, Decimal(budget))
     # Same rule as an invalid cost estimate: a non-finite or negative p95
     # cannot pass a set budget. ``nan > budget`` and ``-1 > budget`` are both
     # false in IEEE compare and would PASS.
@@ -373,7 +381,7 @@ def _latency_reason(result: RunResult, max_p95_latency_ms: int | float | Decimal
     return f"PASS latency: p95 latency {shown}ms is within budget {limit}ms."
 
 
-def _decimal_latency_reason(result: RunResult, budget: Decimal) -> str:
+def _decimal_latency_reason(observed: int | float | Decimal, budget: Decimal) -> str:
     """Compare p95 with the exact supplied decimal, not its binary64 rounding.
 
     ``float("9007199254740991.6")`` is ``2**53``. The text is below that
@@ -381,7 +389,6 @@ def _decimal_latency_reason(result: RunResult, budget: Decimal) -> str:
     """
     if not budget.is_finite():
         raise ValueError("max_p95_latency_ms must be a finite number")
-    observed = result.p95_latency_ms
     if not _is_finite_number(observed) or observed < 0:
         shown = _fmt_at(observed, 6)
         limit = f"{budget:.6f}"
@@ -393,7 +400,7 @@ def _decimal_latency_reason(result: RunResult, budget: Decimal) -> str:
     return f"PASS latency: p95 latency {shown}ms is within budget {limit}ms."
 
 
-def _latency_decimal(observed: int | float) -> Decimal:
+def _latency_decimal(observed: int | float | Decimal) -> Decimal:
     """Exact p95 as a decimal.
 
     Integers keep every digit. An integer-valued float is that integer.
@@ -443,7 +450,7 @@ def _usd(value: float) -> str:
     return _usd_at(value, 6)
 
 
-def _usd_at(value: float, places: int) -> str:
+def _usd_at(value: float | Decimal, places: int) -> str:
     return f"${_fmt_at(value, places)}"
 
 
@@ -451,7 +458,7 @@ def _fmt(value: float) -> str:
     return _fmt_at(value, 6)
 
 
-def _fmt_at(value: float, places: int) -> str:
+def _fmt_at(value: float | Decimal, places: int) -> str:
     if isinstance(value, int):
         return f"{Decimal(value):.{places}f}"
     return f"{value:.{places}f}"
@@ -512,10 +519,12 @@ def _fmt_pair(left: float, right: float) -> tuple[str, str]:
     return _fmt_at(left, places), _fmt_at(right, places)
 
 
-def _is_finite_number(value: int | float) -> bool:
+def _is_finite_number(value: int | float | Decimal) -> bool:
     """Finite check that does not convert a huge integer to binary64."""
     if isinstance(value, int):
         return True
+    if isinstance(value, Decimal):
+        return value.is_finite()
     return math.isfinite(value)
 
 

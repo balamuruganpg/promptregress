@@ -1,13 +1,14 @@
 """Data model for suites, runs, and paired comparisons."""
 
 import math
+import sys
 from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
 from statistics import mean
 from typing import Any, Literal
 
-from promptregress._numeric import fraction_to_float, linear_percentile
+from promptregress._numeric import fraction_to_float, interpolated_percentile, terminating_decimal
 
 Outcome = Literal["win", "loss", "tie"]
 PairwiseSide = Literal["baseline", "candidate", "tie"]
@@ -127,7 +128,7 @@ class CaseResult:
     scores: dict[str, float]
     score: float
     passed: bool
-    latency_ms: float
+    latency_ms: int | float
     error: str | None = None
     tags: list[str] = field(default_factory=list)
     prompt_tokens: int = 0
@@ -151,12 +152,12 @@ class CostEstimate:
     ``usd`` is ``None`` when the model is missing from the table and the run
     recorded tokens. Zero token counts are ``0.0`` even when the model is
     unknown. ``note`` explains an unknown model; it is ``None`` when the
-    estimate is a number. ``exact_usd`` carries the unrounded amount when
-    the usual JSON spelling of ``usd`` would lose digits.
+    estimate is a number. Oversized estimates use a Decimal for ``usd``.
+    ``exact_usd`` carries the unrounded amount when a float would lose digits.
     """
 
     model: str
-    usd: float | None
+    usd: float | Decimal | None
     note: str | None = None
     exact_usd: Decimal | None = None
 
@@ -165,7 +166,9 @@ class CostEstimate:
         """Amount as written in a full report, including any extra precision."""
         if self.usd is None:
             return None
-        return self.exact_usd if self.exact_usd is not None else Decimal(str(self.usd))
+        if self.exact_usd is not None:
+            return self.exact_usd
+        return self.usd if isinstance(self.usd, Decimal) else Decimal(str(self.usd))
 
 
 @dataclass(frozen=True)
@@ -218,25 +221,49 @@ class RunResult:
     def _exact_total_latency_ms(self) -> Fraction:
         return sum((Fraction(result.latency_ms) for result in self.results), Fraction())
 
+    def _total_latency_number(self) -> float | Decimal:
+        rounded = self.total_latency_ms
+        if abs(rounded) >= sys.float_info.max and all(
+            isinstance(case.latency_ms, int) or math.isfinite(case.latency_ms)
+            for case in self.results
+        ):
+            exact = self._exact_total_latency_ms()
+            if abs(exact) > sys.float_info.max:
+                return terminating_decimal(exact)
+        return rounded
+
     @property
-    def mean_latency_ms(self) -> float:
+    def mean_latency_ms(self) -> float | Fraction:
+        """Mean case latency, retaining the exact quotient on float overflow."""
         if not self.results:
             return 0.0
-        return float(mean(result.latency_ms for result in self.results))
+        try:
+            return float(mean(result.latency_ms for result in self.results))
+        except OverflowError:
+            return self._exact_total_latency_ms() / len(self.results)
 
     @property
-    def p95_latency_ms(self) -> int | float:
+    def p95_latency_ms(self) -> int | float | Decimal:
         """95th percentile of per-case latency, linear interpolation.
 
-        An empty run is ``0``. One case returns that case's latency. An
-        integral p95 between integer observations retains all its digits.
+        An empty run is ``0``. One case returns that case's latency. A
+        rounded float is used where it fits, with exact values for integral
+        percentiles that would lose digits and for overflow.
         """
         if not self.results:
             return 0.0
         if len(self.results) == 1:
             return self.results[0].latency_ms
         latencies = sorted(result.latency_ms for result in self.results)
-        return linear_percentile(latencies, Fraction(19, 20), preserve_integer=True)
+        interpolated = interpolated_percentile(latencies, Fraction(19, 20))
+        if isinstance(interpolated, float):
+            return interpolated
+        rounded = fraction_to_float(interpolated)
+        if interpolated.denominator == 1 and interpolated.numerator != rounded:
+            return interpolated.numerator
+        if abs(rounded) >= sys.float_info.max and abs(interpolated) > sys.float_info.max:
+            return terminating_decimal(interpolated)
+        return rounded
 
     @property
     def total_prompt_tokens(self) -> int:

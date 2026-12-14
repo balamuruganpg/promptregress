@@ -13,7 +13,8 @@ variants stay on the frontier. The comparison is exact. There is no
 Cost is the run's estimated USD (``cost.usd``). A missing ``cost`` object,
 or ``cost.usd`` of null, is a missing cost. Latency is the mean of per-case
 ``latency_ms``. Means of integer latencies are compared exactly, so adjacent
-integers stay distinct above ``2**53``. JSON keeps the rounded float mean.
+integers stay distinct above ``2**53``. JSON keeps the rounded float mean
+when it fits and the exact decimal mean on overflow.
 Text prints the exact mean when that float's six-decimal rendering disagrees
 with it, and adds decimals when six places would hide a difference between
 rows. Cost text prints the exact amount when its eight-decimal float
@@ -62,12 +63,12 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from promptregress._numeric import format_fraction
+from promptregress._numeric import format_fraction, mean_latency_number
 from promptregress.gate import _distinct_column_places
 from promptregress.history import is_history_record
-from promptregress.irt import _ReportFloat, run_from_dict
+from promptregress.irt import run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
-from promptregress.loading import loads_strict_json, strip_utf8_bom_text
+from promptregress.loading import _JSONFloat, loads_strict_json, strip_utf8_bom_text
 from promptregress.models import RunResult
 from promptregress.report import _dumps_report, _pooled_config_names
 
@@ -116,7 +117,7 @@ class VariantPoint:
     name: str
     score: float
     cost: float | Decimal | None = None
-    latency_ms: float | None = None
+    latency_ms: float | Fraction | None = None
     source: str = ""
     exact_latency_ms: Fraction | None = None
 
@@ -127,8 +128,8 @@ class ParetoRow:
 
     name: str
     score: float
-    cost: float | None
-    latency_ms: float | None
+    cost: float | Decimal | None
+    latency_ms: float | Fraction | None
     on_frontier: bool
     dominated_by: str | None
     exact_cost: Decimal | None = None
@@ -207,14 +208,16 @@ def point_from_run(run: RunResult, *, source: str) -> VariantPoint:
     cost: float | Decimal | None = None
     if run.cost is not None and run.cost.usd is not None:
         cost = run.cost.exact_usd if run.cost.exact_usd is not None else run.cost.usd
+    latency = run.mean_latency_ms
+    exact_latency = latency if isinstance(latency, Fraction) else _exact_integer_mean_latency(run)
     return _validate(
         VariantPoint(
             name=run.config_name,
             score=run.mean_score,
             cost=cost,
-            latency_ms=run.mean_latency_ms,
+            latency_ms=latency,
             source=source,
-            exact_latency_ms=_exact_integer_mean_latency(run),
+            exact_latency_ms=exact_latency,
         )
     )
 
@@ -318,7 +321,7 @@ def _variant_dict(row: ParetoRow, *, exact_costs: bool) -> dict[str, object]:
         "name": strip_unpaired_surrogates(row.name),
         "score": row.score,
         "cost": row.exact_cost if exact_costs and row.exact_cost is not None else row.cost,
-        "latency_ms": row.latency_ms,
+        "latency_ms": None if row.latency_ms is None else mean_latency_number(row.latency_ms),
         "on_frontier": row.on_frontier,
         "dominated_by": dominated,
     }
@@ -365,6 +368,8 @@ def _format_latency(row: ParetoRow, places: int) -> str:
     latency = row.latency_ms
     if latency is None:
         return "-"
+    if isinstance(latency, Fraction):
+        return format_fraction(latency, places)
     stored = f"{latency:.{places}f}"
     exact = row.exact_latency_ms
     if exact is None:
@@ -518,10 +523,13 @@ def _latency_matches(row: ParetoRow, text: str) -> bool:
 
 
 def _row(point: VariantPoint, *, on: bool, dominated_by: str | None) -> ParetoRow:
+    cost = point.cost
+    if isinstance(cost, Decimal) and math.isfinite(float(cost)):
+        cost = float(cost)
     return ParetoRow(
         name=point.name,
         score=point.score,
-        cost=None if point.cost is None else float(point.cost),
+        cost=cost,
         latency_ms=point.latency_ms,
         on_frontier=on,
         dominated_by=dominated_by,
@@ -538,15 +546,15 @@ def _validate(point: VariantPoint) -> VariantPoint:
     score = _as_finite(point.score, f"{where}: mean score")
     cost = point.cost
     if isinstance(cost, Decimal):
-        if not cost.is_finite() or not math.isfinite(float(cost)):
+        if not cost.is_finite():
             raise ValueError(f"{where}: cost must be a finite number")
         if not cost:
             cost = cost.copy_abs()
     elif cost is not None:
         cost = _as_finite(cost, f"{where}: cost")
-    latency = (
-        None if point.latency_ms is None else _as_finite(point.latency_ms, f"{where}: mean latency")
-    )
+    latency = point.latency_ms
+    if latency is not None and not isinstance(latency, Fraction):
+        latency = _as_finite(latency, f"{where}: mean latency")
     return VariantPoint(
         name=point.name,
         score=score,
@@ -704,8 +712,7 @@ def _axis_value(point: VariantPoint, axis: str) -> float | Decimal | Fraction:
 def _exact_integer_mean_latency(run: RunResult) -> Fraction | None:
     """Exact mean of saved integer latencies, or ``None`` when any case is not an int.
 
-    ``RunResult.mean_latency_ms`` rounds each integer through binary64 first.
-    Above ``2**53`` that makes a faster run look tied with a slower one.
+    A rounded mean above ``2**53`` can make a faster run look tied with a slower one.
     """
     latencies = [result.latency_ms for result in run.results]
     if not latencies or any(type(latency) is not int for latency in latencies):
@@ -780,7 +787,7 @@ def _read_json_object(path: Path) -> dict[str, Any]:
     if text.strip() == "":
         raise ValueError(f"{path}: file is empty")
     try:
-        payload = loads_strict_json(text, parse_float=_ReportFloat)
+        payload = loads_strict_json(text, parse_float=_JSONFloat)
     except json.JSONDecodeError as exc:
         if _looks_like_history(text):
             raise ValueError(

@@ -3,15 +3,13 @@
 import html
 import json
 import math
-import sys
 from collections import Counter
 from collections.abc import Sequence
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
-from promptregress._numeric import terminating_decimal
+from promptregress._numeric import mean_latency_number
 from promptregress.calibration import JUDGE_AGREEMENT_DEFINITION
 from promptregress.cluster import FailureCluster
 from promptregress.drift import DRIFT_DEFINITION
@@ -25,6 +23,7 @@ from promptregress.gate import (
     evaluate_gate,
 )
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
+from promptregress.loading import _dumps_with_decimals
 from promptregress.models import (
     DEFAULT_BOOTSTRAP_RESAMPLES,
     DEFAULT_BOOTSTRAP_SEED,
@@ -785,23 +784,6 @@ def comparison_to_dict(
     return payload
 
 
-def _json_mean_latency(result: RunResult, *, exact_latency: bool) -> float | Decimal:
-    """Mean latency for JSON. A finite mean past the float range stays exact.
-
-    ``RunResult.mean_latency_ms`` rounds through binary64 and raises
-    ``OverflowError`` when that conversion does not fit. When every case
-    latency is finite, the exact mean is written as a JSON number.
-    """
-    try:
-        return result.mean_latency_ms
-    except OverflowError:
-        count = len(result.results)
-        finite = all(_is_finite_number(case.latency_ms) for case in result.results)
-        if not exact_latency or count == 0 or not finite:
-            raise
-        return terminating_decimal(result._exact_total_latency_ms() / count)
-
-
 def run_to_dict(
     result: RunResult, *, exact_costs: bool = False, exact_latency: bool = False
 ) -> dict[str, Any]:
@@ -812,23 +794,16 @@ def run_to_dict(
     which ``math.isfinite`` cannot convert. The mean uses the same exact
     value when binary64 conversion raises.
     """
-    rounded_total = result.total_latency_ms
-    total_latency: float | Decimal = rounded_total
-    if (
-        exact_latency
-        and abs(rounded_total) >= sys.float_info.max
-        and all(_is_finite_number(case.latency_ms) for case in result.results)
-    ):
-        exact_total = result._exact_total_latency_ms()
-        if abs(exact_total) > sys.float_info.max:
-            total_latency = terminating_decimal(exact_total)
+    if exact_latency and any(not _is_finite_number(case.latency_ms) for case in result.results):
+        raise ValueError("non-finite case latency is not JSON compliant")
+    total_latency = result._total_latency_number() if exact_latency else result.total_latency_ms
     payload: dict[str, Any] = {
         "suite_name": result.suite_name,
         "config_name": result.config_name,
         "mean_score": result.mean_score,
         "pass_rate": result.pass_rate,
         "total_latency_ms": total_latency,
-        "mean_latency_ms": _json_mean_latency(result, exact_latency=exact_latency),
+        "mean_latency_ms": mean_latency_number(result.mean_latency_ms),
         "p95_latency_ms": result.p95_latency_ms,
         "total_prompt_tokens": result.total_prompt_tokens,
         "total_completion_tokens": result.total_completion_tokens,
@@ -871,7 +846,7 @@ def _mean_scores(comparison: Comparison) -> tuple[str, str]:
 def _run_table_row(result: RunResult, mean_score: str) -> str:
     return (
         f"| {_cell(result.config_name)} | {mean_score} | "
-        f"{result.pass_rate:.6f} | {result.total_latency_ms:.6f} |"
+        f"{result.pass_rate:.6f} | {result._total_latency_number():.6f} |"
     )
 
 
@@ -1290,8 +1265,8 @@ def _html(text: object) -> str:
     return html.escape(strip_unpaired_surrogates(str(text)), quote=True)
 
 
-def _num(value: float) -> str:
-    return f"{value:.6f}"
+def _num(value: float | Decimal) -> str:
+    return _fmt_at(value, 6)
 
 
 def _fmt_stat(value: float) -> str:
@@ -1507,14 +1482,14 @@ def _html_run_row(result: RunResult, mean_score: str) -> str:
         f"<td>{_html(result.config_name)}</td>"
         f'<td class="num">{mean_score}</td>'
         f'<td class="num">{_num(result.pass_rate)}</td>'
-        f'<td class="num">{_num(result.total_latency_ms)}</td>'
+        f'<td class="num">{_num(result._total_latency_number())}</td>'
         "</tr>"
     )
 
 
 def _text_usage(result: RunResult, label: str) -> list[str]:
     return [
-        f"{label}_mean_latency_ms={result.mean_latency_ms:.6f}",
+        f"{label}_mean_latency_ms={mean_latency_number(result.mean_latency_ms):.6f}",
         f"{label}_p95_latency_ms={_fmt_at(result.p95_latency_ms, 6)}",
         f"{label}_total_tokens={result.total_tokens}",
         f"{label}_cached_cases={result.n_cached}",
@@ -1577,7 +1552,7 @@ def _markdown_usage(comparison: Comparison) -> list[str]:
 
 def _usage_row(result: RunResult) -> str:
     return (
-        f"| {_cell(result.config_name)} | {result.mean_latency_ms:.6f} | "
+        f"| {_cell(result.config_name)} | {mean_latency_number(result.mean_latency_ms):.6f} | "
         f"{_fmt_at(result.p95_latency_ms, 6)} | {result.total_tokens} | {result.n_cached} |"
     )
 
@@ -1676,7 +1651,7 @@ def _html_usage_row(result: RunResult) -> str:
     return (
         "<tr>"
         f"<td>{_html(result.config_name)}</td>"
-        f'<td class="num">{_num(result.mean_latency_ms)}</td>'
+        f'<td class="num">{_num(mean_latency_number(result.mean_latency_ms))}</td>'
         f'<td class="num">{_fmt_at(result.p95_latency_ms, 6)}</td>'
         f'<td class="num">{result.total_tokens}</td>'
         f'<td class="num">{result.n_cached}</td>'
@@ -1853,20 +1828,7 @@ def _dumps_comparison(payload: dict[str, Any]) -> str:
 
 def _dumps_report(payload: dict[str, Any], *, allow_nan: bool) -> str:
     """Emit Decimals as JSON numbers with their original precision."""
-    amounts: dict[str, str] = {}
-
-    def encode_amount(value: object) -> str:
-        if not isinstance(value, Decimal) or not value.is_finite():
-            raise TypeError(f"Object of type {type(value).__name__} is not a finite JSON number")
-        # Random markers keep the replacement independent of report content.
-        marker = uuid4().hex
-        amounts[json.dumps(marker)] = str(value)
-        return marker
-
-    text = json.dumps(payload, indent=2, allow_nan=allow_nan, default=encode_amount)
-    for marker, amount in amounts.items():
-        text = text.replace(marker, amount)
-    return text
+    return _dumps_with_decimals(payload, indent=2, allow_nan=allow_nan)
 
 
 def _contains_nan(value: object) -> bool:

@@ -85,7 +85,8 @@ from io import BytesIO
 from pathlib import Path
 from xml.etree.ElementTree import Element, ElementTree, SubElement, indent
 
-from promptregress.gate import _fmt_pair
+from promptregress._numeric import fraction_to_float, terminating_decimal
+from promptregress.gate import _fmt_pair, _is_finite_number
 from promptregress.models import CaseResult, Comparison, RunResult
 from promptregress.scorers import EXACT_KINDS, EXACT_PASS_FLOOR, GRADED_MEAN_FLOOR
 
@@ -924,16 +925,12 @@ def _format_score(value: float) -> str:
     return f"{value:.6f}"
 
 
-def _seconds(latency_ms: float) -> float:
-    """Convert milliseconds to seconds, normalizing negative and non-finite times."""
-    if latency_ms <= 0:
-        return 0.0
-    try:
-        # An integer divisor keeps integer milliseconds exact until after division.
-        seconds = latency_ms / 1000
-    except OverflowError:
-        return 0.0
-    return seconds if math.isfinite(seconds) else 0.0
+def _seconds(latency_ms: Fraction) -> str:
+    """Convert to seconds and retain finite values beyond the float range."""
+    seconds = latency_ms / 1000
+    rounded = fraction_to_float(seconds)
+    value = rounded if math.isfinite(rounded) else terminating_decimal(seconds)
+    return f"{value:.6f}"
 
 
 def _xml_text(value: object) -> str:
@@ -942,19 +939,10 @@ def _xml_text(value: object) -> str:
 
 def _suite_element(run: RunResult, notes: Mapping[str, str]) -> Element:
     failures = sum(1 for result in run.results if not result.passed)
-    case_times = [_seconds(result.latency_ms) for result in run.results]
-    # Keep integer and float latencies exact until after summing and
-    # converting units. Tiny positive floats can add up even when their
-    # individual times underflow. Out-of-range integer times are clamped.
-    total_ms = Fraction()
-    for result, seconds in zip(run.results, case_times, strict=True):
-        latency = result.latency_ms
-        if seconds > 0.0 or 0.0 < latency < 1.0:
-            total_ms += Fraction(latency)
-    try:
-        total_time = float(total_ms / 1000)
-    except OverflowError:
-        total_time = 0.0
+    case_latencies = [
+        Fraction(latency) if _is_finite_number(latency) and latency > 0 else Fraction()
+        for latency in (result.latency_ms for result in run.results)
+    ]
     suite = Element(
         "testsuite",
         {
@@ -962,21 +950,21 @@ def _suite_element(run: RunResult, notes: Mapping[str, str]) -> Element:
             "tests": str(len(run.results)),
             "failures": str(failures),
             "errors": "0",
-            "time": f"{total_time:.6f}",
+            "time": _seconds(sum(case_latencies, Fraction())),
         },
     )
-    for result, seconds in zip(run.results, case_times, strict=True):
-        suite.append(_case_element(run, result, notes.get(result.case_id), seconds))
+    for result, latency in zip(run.results, case_latencies, strict=True):
+        suite.append(_case_element(run, result, notes.get(result.case_id), _seconds(latency)))
     return suite
 
 
-def _case_element(run: RunResult, result: CaseResult, note: str | None, seconds: float) -> Element:
+def _case_element(run: RunResult, result: CaseResult, note: str | None, seconds: str) -> Element:
     case = Element(
         "testcase",
         {
             "classname": _xml_text(run.suite_name),
             "name": _xml_text(result.case_id),
-            "time": f"{seconds:.6f}",
+            "time": seconds,
         },
     )
     if not result.passed:
