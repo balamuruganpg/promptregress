@@ -21,6 +21,7 @@ from promptregress.gate import (
     _fmt_at,
     _fmt_pair,
     _fmt_vs_zero,
+    _is_finite_number,
     evaluate_gate,
 )
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
@@ -784,16 +785,39 @@ def comparison_to_dict(
     return payload
 
 
+def _json_mean_latency(result: RunResult, *, exact_latency: bool) -> float | Decimal:
+    """Mean latency for JSON. A finite mean past the float range stays exact.
+
+    ``RunResult.mean_latency_ms`` rounds through binary64 and raises
+    ``OverflowError`` when that conversion does not fit. When every case
+    latency is finite, the exact mean is written as a JSON number.
+    """
+    try:
+        return result.mean_latency_ms
+    except OverflowError:
+        count = len(result.results)
+        finite = all(_is_finite_number(case.latency_ms) for case in result.results)
+        if not exact_latency or count == 0 or not finite:
+            raise
+        return terminating_decimal(result._exact_total_latency_ms() / count)
+
+
 def run_to_dict(
     result: RunResult, *, exact_costs: bool = False, exact_latency: bool = False
 ) -> dict[str, Any]:
-    """Map a run to report fields, optionally using Decimal for costs and oversized totals."""
+    """Map a run to report fields, optionally using Decimal for costs and oversized totals.
+
+    With ``exact_latency``, a finite latency total past the float range is a
+    Decimal. That includes a case latency at or above ``2**1024 - 2**970``,
+    which ``math.isfinite`` cannot convert. The mean uses the same exact
+    value when binary64 conversion raises.
+    """
     rounded_total = result.total_latency_ms
     total_latency: float | Decimal = rounded_total
     if (
         exact_latency
         and abs(rounded_total) >= sys.float_info.max
-        and all(math.isfinite(case.latency_ms) for case in result.results)
+        and all(_is_finite_number(case.latency_ms) for case in result.results)
     ):
         exact_total = result._exact_total_latency_ms()
         if abs(exact_total) > sys.float_info.max:
@@ -804,7 +828,7 @@ def run_to_dict(
         "mean_score": result.mean_score,
         "pass_rate": result.pass_rate,
         "total_latency_ms": total_latency,
-        "mean_latency_ms": result.mean_latency_ms,
+        "mean_latency_ms": _json_mean_latency(result, exact_latency=exact_latency),
         "p95_latency_ms": result.p95_latency_ms,
         "total_prompt_tokens": result.total_prompt_tokens,
         "total_completion_tokens": result.total_completion_tokens,
