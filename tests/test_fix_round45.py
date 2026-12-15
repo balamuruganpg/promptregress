@@ -220,7 +220,7 @@ def test_calibration_cli_exports_subnormal_mean_error(tmp_path: Path) -> None:
         )
         == 0
     )
-    assert _numbers(output.read_text())["mae"] == Fraction(math.ulp(0.0)) / 2
+    assert _numbers(output.read_text())["mae"] == Decimal("2.5e-324")
 
 
 def test_calibration_mean_error_keeps_unit_above_float_max() -> None:

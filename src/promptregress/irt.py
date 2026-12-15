@@ -632,9 +632,11 @@ def _case_result(item: object, label: str, index: int) -> CaseResult:
 
 
 def _case_latency(value: object, label: str) -> int | float | Decimal:
-    # The writer uses an explicit zero exponent for saved exact case latencies.
-    if isinstance(value, _ReportFloat) and value.has_exact_latency():
-        value = value.latency_number()
+    if isinstance(value, _ReportFloat):
+        try:
+            value = value.case_latency_number()
+        except InvalidOperation as exc:
+            raise ValueError(f"{label} must be a finite number") from exc
     if isinstance(value, int) and not isinstance(value, bool):
         return value
     if isinstance(value, Decimal) and value.is_finite():
@@ -657,17 +659,19 @@ def _parse_cost(raw: object, label: str) -> CostEstimate | None:
         try:
             if isinstance(usd_raw, _ReportFloat):
                 exact_usd = Decimal(usd_raw.source)
-            elif isinstance(usd_raw, int) and not isinstance(usd_raw, bool):
+            elif isinstance(usd_raw, (int, Decimal)) and not isinstance(usd_raw, bool):
                 exact_usd = Decimal(usd_raw)
         except InvalidOperation as exc:
             raise ValueError(f"{label}: cost.usd must be a finite number") from exc
-        if exact_usd is not None and exact_usd.is_finite():
+        if exact_usd is None:
+            usd = _require_finite(usd_raw, f"{label}: cost.usd")
+        elif not exact_usd.is_finite():
+            raise ValueError(f"{label}: cost.usd must be a finite number")
+        else:
             rounded = float(exact_usd)
             usd = rounded if math.isfinite(rounded) else exact_usd
             if isinstance(usd, float) and exact_usd == Decimal(str(usd)):
                 exact_usd = None
-        else:
-            usd = _require_finite(usd_raw, f"{label}: cost.usd")
     note = raw.get("note")
     if note is not None and not isinstance(note, str):
         raise ValueError(f"{label}: cost.note must be a string or null")

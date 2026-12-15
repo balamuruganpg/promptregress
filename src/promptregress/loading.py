@@ -384,6 +384,7 @@ def loads_strict_json(text: str, *, parse_float: Callable[[str], object] = float
 
 
 _EXACT_LATENCY_EXPONENT = "e+0"
+_DECIMAL_MARKER = re.compile(r'"[0-9a-f]{32}"')
 
 
 class _JSONFloat(float):
@@ -395,6 +396,11 @@ class _JSONFloat(float):
         number = super().__new__(cls, text)
         number.source = text
         return number
+
+    def case_latency_number(self) -> float | Decimal:
+        """Recover the numeric value of a report's case latency."""
+        exact = Decimal(self.source)
+        return float(self) if exact == self else exact
 
     def latency_number(self) -> float | Decimal:
         """Restore exact latency spellings that would change in binary64."""
@@ -421,7 +427,13 @@ def _json_latency_number(value: int | float | Decimal) -> int | float | Decimal:
     return value
 
 
-def _json_exact_latency(value: int | float | Decimal) -> int | float | Decimal:
+def _json_exact_latency(
+    value: int | float | Decimal, *, exact_float: bool = False
+) -> int | float | Decimal:
+    if exact_float and isinstance(value, float) and math.isfinite(value):
+        exact = Decimal.from_float(value)
+        if exact != Decimal(str(value)):
+            return _ExactLatency(exact)
     number = _json_latency_number(value)
     return _ExactLatency(number) if isinstance(number, Decimal) else number
 
@@ -474,9 +486,10 @@ def _dumps_with_decimals(
         allow_nan=allow_nan,
         default=encode_amount,
     )
-    for marker, amount in amounts.items():
-        text = text.replace(marker, amount)
-    return text
+    if not amounts:
+        return text
+    # A report can have a marker for each case, so scan the JSON once.
+    return _DECIMAL_MARKER.sub(lambda match: amounts.get(match[0], match[0]), text)
 
 
 def loads_strict_yaml(

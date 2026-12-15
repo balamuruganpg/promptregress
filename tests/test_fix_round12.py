@@ -3,6 +3,7 @@
 import json
 import math
 import os
+from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 from threading import Event, Thread, current_thread
@@ -85,9 +86,9 @@ def test_audit_keeps_fractional_latency_distinct_from_rounded_integer(
     paths = ["integer.json", "fraction.json"]
     if reverse:
         paths.reverse()
+    expected = {"integer.json": integer, "fraction.json": Decimal("9007199254740993.5")}
     assert [load_comparison(path).baseline.results[0].latency_ms for path in paths] == [
-        float(integer),
-        float(integer),
+        expected[path] for path in paths
     ]
     digests = []
 

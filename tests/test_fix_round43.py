@@ -43,7 +43,6 @@ from promptregress.risk import load_comparison
 from promptregress.stats import compare_runs
 
 HUGE = 10**309
-REPEATING_MEAN = "mean latency has no exact finite decimal representation"
 
 
 def _run(*latencies: int | float, name: str = "probe") -> RunResult:
@@ -142,24 +141,29 @@ def test_fractional_p95_just_above_float_range_keeps_the_fraction(tmp_path: Path
         ((HUGE, HUGE, HUGE + 1), Fraction(HUGE) + Fraction(9, 10)),
     ],
 )
-def test_repeating_oversized_mean_refuses_export_but_p95_stays_exact(
+def test_repeating_oversized_mean_exports_and_p95_stays_exact(
     latencies: tuple[int, ...], p95: Fraction
 ) -> None:
     run = _run(*latencies)
     baseline = _run(1, 1, 1)
     comparison = compare_runs(baseline, run, n_boot=1)
-    assert run.mean_latency_ms == Fraction(sum(latencies), len(latencies))
+    exact_mean = Fraction(sum(latencies), len(latencies))
+    assert run.mean_latency_ms == exact_mean
     assert run.p95_latency_ms == p95
-    with pytest.raises(ValueError, match=REPEATING_MEAN):
-        render_run_json(run)
     verdict = evaluate_gate(comparison)
-    for render in (render_json, render_markdown, render_html, format_text):
-        with pytest.raises(ValueError, match=REPEATING_MEAN):
-            render(comparison, verdict)
-    with pytest.raises(ValueError, match=REPEATING_MEAN):
-        _record(run)
-    with pytest.raises(ValueError, match=REPEATING_MEAN):
-        _compare_record(baseline, run)
+    payload = _json(render_run_json(run))
+    mean = payload["mean_latency_ms"]
+    assert mean.is_finite()
+    assert abs(Fraction(mean) / exact_mean - 1) < Fraction(1, 10**33)
+    for metrics in (
+        _json(render_json(comparison, verdict))["candidate"],
+        _record(run)["metrics"],
+        _compare_record(baseline, run)["metrics"],
+    ):
+        assert metrics["mean_latency_ms"] == mean
+        assert metrics["p95_latency_ms"] == p95
+    for render in (render_markdown, render_html, format_text):
+        assert f"{mean:.6f}" in render(comparison, verdict)
 
 
 def test_huge_integer_latency_renders_in_text_and_html() -> None:
@@ -218,17 +222,16 @@ def test_cli_run_saves_report_and_history_with_gate_exit(
     assert record["metrics"]["mean_latency_ms"] == record["metrics"]["p95_latency_ms"] == HUGE
 
 
-def test_cli_refuses_repeating_oversized_mean_before_writing(
+def test_cli_saves_report_and_history_for_repeating_oversized_mean(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     suite, output = _mock_cli_run(monkeypatch, tmp_path, HUGE, HUGE, HUGE + 1)
     args = ["run", str(suite), "--provider", "mock", "--config-name", "probe", "--out", str(output)]
-    assert cli.main(args) == 2
+    assert cli.main(args) == 0
     captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == f"error: {REPEATING_MEAN}\n"
-    assert not output.exists()
-    assert not (tmp_path / ".promptregress" / "history.jsonl").exists()
+    mean = _json(output.read_text())["mean_latency_ms"]
+    assert captured.err == ""
+    assert f"mean_latency_ms={mean:.6f}" in captured.out
 
     junit = tmp_path / "comparison.xml"
     args = [
@@ -243,12 +246,15 @@ def test_cli_refuses_repeating_oversized_mean_before_writing(
         "--junit-xml",
         str(junit),
     ]
-    assert cli.main(args) == 2
+    assert cli.main(args) == 0
     captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == f"error: {REPEATING_MEAN}\n"
-    assert not junit.exists()
-    assert not (tmp_path / ".promptregress" / "history.jsonl").exists()
+    assert captured.err == ""
+    assert f"candidate_mean_latency_ms={mean:.6f}" in captured.out
+    assert ElementTree.parse(junit).getroot().tag == "testsuites"
+    records, notes = load_history()
+    assert notes == []
+    assert [record["command"] for record in records] == ["run", "compare"]
+    assert [record["metrics"]["mean_latency_ms"] for record in records] == [mean, mean]
 
 
 def test_pareto_distinguishes_adjacent_oversized_means_from_runs_and_reports(

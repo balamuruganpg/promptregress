@@ -2287,11 +2287,11 @@ def _run_summary(result: RunResult) -> str:
 
 
 def _fmt_usd(estimate: CostEstimate) -> str:
-    if estimate.usd is None:
+    amount = estimate.decimal_usd
+    if amount is None:
         return "unknown"
-    if estimate.usd == 0.0 and estimate.exact_usd:
-        return f"{estimate.exact_usd:.8g}"
-    return f"{estimate.usd:.8f}"
+    text = f"{amount:.8f}"
+    return text if Decimal(text) == amount else str(amount)
 
 
 def _cache_from_args(

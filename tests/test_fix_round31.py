@@ -83,10 +83,10 @@ def test_exact_rank_at_latency_budget_and_upper_bootstrap_bound(tmp_path: Path) 
         )
     )
     run = load_run_report(path)
-    expected = 7.599999999999992e307
+    expected = 19 * 7999999999999992 * 10**292 // 20
     assert run.p95_latency_ms == expected
     assert evaluate_run_budgets(run, max_p95_latency_ms=expected).passed
-    assert not evaluate_run_budgets(run, max_p95_latency_ms=math.nextafter(expected, 0.0)).passed
+    assert not evaluate_run_budgets(run, max_p95_latency_ms=expected - 1).passed
     write_run_json(run, path)
     assert json.loads(path.read_bytes())["p95_latency_ms"] == expected
 

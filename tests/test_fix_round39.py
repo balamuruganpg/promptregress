@@ -101,10 +101,11 @@ def test_interpolated_integer_p95_stays_above_budget(tmp_path: Path) -> None:
 
 
 def test_json_latency_total_exceeds_float_range_before_rounding(tmp_path: Path) -> None:
-    run = _load_run(tmp_path / "latency.json", latency_ms=[sys.float_info.max, 1])
+    limit = int(sys.float_info.max)
+    run = _load_run(tmp_path / "latency.json", latency_ms=[limit, 1])
     path = tmp_path / "report.json"
     write_run_json(run, path)
-    assert json.loads(path.read_bytes())["total_latency_ms"] == int(sys.float_info.max) + 1
+    assert json.loads(path.read_bytes())["total_latency_ms"] == limit + 1
     assert load_run_report(path) == run
 
 

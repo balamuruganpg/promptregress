@@ -4,6 +4,7 @@ import json
 import math
 import sys
 from dataclasses import replace
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 
@@ -97,17 +98,18 @@ def test_latency_p95_cannot_fall_below_repeated_observations(tmp_path: Path) -> 
     _write_json(path, {"config_name": "probe", "results": rows})
     run = load_run_report(path)
     budget = math.nextafter(latency, 0.0)
-    assert run.mean_latency_ms == latency
+    exact = Decimal(str(latency))
+    assert run.mean_latency_ms == exact
     assert run.total_latency_ms == latency * 2
-    assert run.p95_latency_ms == latency
+    assert run.p95_latency_ms == exact
     assert not evaluate_run_budgets(run, max_p95_latency_ms=budget).passed
-    assert evaluate_run_budgets(run, max_p95_latency_ms=latency).passed
+    assert evaluate_run_budgets(run, max_p95_latency_ms=exact).passed
     write_run_json(run, path)
-    assert json.loads(path.read_bytes())["p95_latency_ms"] == latency
+    assert json.loads(path.read_bytes(), parse_float=Decimal)["p95_latency_ms"] == exact
 
     rows[0]["latency_ms"] = budget
     _write_json(path, {"config_name": "probe", "results": rows})
-    assert budget <= load_run_report(path).p95_latency_ms <= latency
+    assert Decimal(str(budget)) <= load_run_report(path).p95_latency_ms <= exact
 
 
 def test_pricing_rejects_underflow_in_json_and_yaml(tmp_path: Path) -> None:

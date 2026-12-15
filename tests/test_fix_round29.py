@@ -4,6 +4,8 @@ import json
 import math
 import sys
 from dataclasses import replace
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -146,11 +148,11 @@ def test_latency_totals_round_trip_independently_of_case_order(tmp_path: Path) -
         _write_run(path, latency_ms=latencies)
         run = load_run_report(path)
         assert run.total_latency_ms == 1e308
-        assert run.mean_latency_ms == 1e308 / 3
+        assert run.mean_latency_ms == Fraction(10**308, 3)
         write_run_json(run, output)
-        saved = json.loads(output.read_bytes())
-        assert saved["total_latency_ms"] == run.total_latency_ms
-        assert saved["mean_latency_ms"] == run.mean_latency_ms
+        saved = json.loads(output.read_bytes(), parse_float=Decimal)
+        assert saved["total_latency_ms"] == 10**308
+        assert float(saved["mean_latency_ms"]) == float(run.mean_latency_ms)
         assert load_run_report(output) == run
 
 
@@ -160,7 +162,7 @@ def test_latency_mean_is_finite_even_when_total_overflows(tmp_path: Path) -> Non
     run = load_run_report(path)
 
     assert run.total_latency_ms == math.inf
-    assert run.mean_latency_ms == 1e308
+    assert run.mean_latency_ms == 10**308
 
 
 def test_scaled_bootstrap_and_mean_round_at_the_regression_budget() -> None:

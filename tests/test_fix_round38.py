@@ -195,11 +195,11 @@ def test_run_with_overflowing_total_latency_round_trips_as_json(tmp_path: Path) 
     write_run_json(run, report)
 
     saved = json.loads(report.read_text(encoding="utf-8"), parse_float=Decimal)
-    assert saved["total_latency_ms"] == 2 * int(1e308)
+    assert saved["total_latency_ms"] == 2 * 10**308
     loaded = load_run_report(report)
     assert loaded == run
     assert loaded.total_latency_ms == math.inf
-    assert loaded.mean_latency_ms == loaded.p95_latency_ms == 1e308
+    assert loaded.mean_latency_ms == loaded.p95_latency_ms == 10**308
 
     comparison_report = tmp_path / "comparison.json"
     write_json(compare_runs(run, loaded, n_boot=1), comparison_report)

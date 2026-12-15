@@ -185,9 +185,9 @@ def test_pareto_text_shows_exact_latencies_the_frontier_separates(
         captured = capsys.readouterr()
         assert captured.err == ""
         rows = {row["name"]: row for row in json.loads(captured.out)["variants"]}
-        # JSON keeps the stored float means. fast and mid share one binade rounding.
-        assert rows["fast"]["latency_ms"] == rows["mid"]["latency_ms"] == 18014398509481984.0
-        assert rows["free"]["latency_ms"] == 18014398509481988.0
+        assert rows["fast"]["latency_ms"] == origin + 1
+        assert rows["mid"]["latency_ms"] == origin + 2
+        assert rows["free"]["latency_ms"] == origin + 4
         assert rows["free"]["on_frontier"] is True
         assert rows["free"]["dominated_by"] is None
         assert rows["fast"]["on_frontier"] is True

@@ -1,6 +1,7 @@
 """Numerical helpers shared by the run and comparison statistics."""
 
 import math
+import sys
 from collections.abc import Sequence
 from decimal import Context, Decimal, Inexact
 from fractions import Fraction
@@ -43,16 +44,15 @@ def is_finite_number(value: int | float | Decimal) -> bool:
 
 
 def mean_latency_number(value: float | Fraction) -> float | Decimal:
-    """Represent a mean that falls outside the useful binary64 range."""
+    """Keep exact means when they terminate, rounding repeating means once."""
     if isinstance(value, float):
         return value
     try:
-        return terminating_decimal(value)
-    except ValueError as exc:
-        if abs(value) < math.ulp(0.0):
-            # A repeating mean can underflow too. Preserve its magnitude in decimal.
-            return Context(prec=34).divide(Decimal(value.numerator), Decimal(value.denominator))
-        raise ValueError("mean latency has no exact finite decimal representation") from exc
+        return exact_decimal_number(value)
+    except ValueError:
+        if math.ulp(0.0) <= abs(value) <= sys.float_info.max:
+            return fraction_to_float(value)
+        return Context(prec=34).divide(Decimal(value.numerator), Decimal(value.denominator))
 
 
 def binary_units(values: Sequence[float | Fraction]) -> tuple[list[int], int]:
@@ -96,15 +96,13 @@ def linear_percentile(
 def interpolated_percentile(
     ordered: Sequence[int | float | Decimal], probability: Fraction | float
 ) -> Fraction | float:
-    """Return the exact interpolation, retaining float ties and non-finite endpoints."""
+    """Return the exact interpolation of finite endpoints."""
     rank = Fraction(probability) * (len(ordered) - 1)
     low_index, high_index = math.floor(rank), math.ceil(rank)
     low, high = ordered[low_index], ordered[high_index]
     weight = rank - low_index
-    if isinstance(low, float) and isinstance(high, float) and low == high:
-        return low
     if isinstance(low, float) and not math.isfinite(low):
-        if is_finite_number(high):
+        if low == high or is_finite_number(high):
             return low
         return low * float(1 - weight) + float(high) * float(weight)
     if isinstance(high, float) and not math.isfinite(high):

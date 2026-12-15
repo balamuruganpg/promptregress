@@ -600,6 +600,13 @@ def _validate_counts(fields: dict[str, object], keys: tuple[str, ...], label: st
 class _RoundedNumber(_JSONFloat):
     exact: Decimal | str
 
+    def case_latency_number(self) -> float | Decimal:
+        # Canonicalization keeps exponents beyond Decimal's range as text.
+        # The comparison used by the audit only needs the scores and pass bits.
+        if isinstance(self.exact, str):
+            return float(self)
+        return super().case_latency_number()
+
 
 def _audit_float(token: str) -> float:
     """Keep the exact JSON number alongside its binary64 conversion."""

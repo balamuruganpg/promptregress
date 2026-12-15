@@ -2,6 +2,7 @@
 
 import json
 import os
+from decimal import Decimal
 from pathlib import Path
 from threading import Event, Thread, current_thread
 
@@ -41,8 +42,11 @@ def test_audit_distinguishes_exact_latencies_rounding_to_the_same_integer(
         encoding="utf-8",
     )
 
+    expected = {"int.json": integer, "frac.json": Decimal(fraction)}
     for paths in (("int.json", "frac.json"), ("frac.json", "int.json")):
-        assert all(load_comparison(p).baseline.results[0].latency_ms == integer for p in paths)
+        assert [load_comparison(p).baseline.results[0].latency_ms for p in paths] == [
+            expected[p] for p in paths
+        ]
         assert main(["audit", *paths, "copy.json", "--json"]) == 0
         result = json.loads(capsys.readouterr().out)
         assert (result["n_comparisons"], result["n_configs"]) == (2, 4)

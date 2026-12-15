@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from fractions import Fraction
 
-from promptregress._numeric import exact_decimal_number, is_finite_number
+from promptregress._numeric import fraction_to_float, is_finite_number, terminating_decimal
 from promptregress.cache import ResponseCache
 from promptregress.models import Case, CaseResult, RunResult, Suite
 from promptregress.providers import (
@@ -178,7 +178,7 @@ def _evaluate_case(
     try:
         completion = _invoke(provider, prompt, sample_index=sample_index)
     except Exception as exc:
-        latency_ms = _elapsed_ms(started)
+        elapsed = _elapsed_ms(started)
         message = f"{type(exc).__name__}: {exc}"
         return CaseResult(
             case_id=case.id,
@@ -186,7 +186,7 @@ def _evaluate_case(
             scores={},
             score=0.0,
             passed=False,
-            latency_ms=latency_ms,
+            latency_ms=elapsed,
             error=message,
             tags=list(case.tags),
             cached=False,
@@ -311,9 +311,7 @@ def _aggregate_samples(samples: Sequence[CaseResult]) -> CaseResult:
         scores=_mean_scores(samples),
         score=mean,
         passed=mean >= 0.5,
-        latency_ms=exact_decimal_number(
-            sum((Fraction(sample.latency_ms) for sample in samples), Fraction())
-        ),
+        latency_ms=_sum_sample_latencies(samples),
         error="; ".join(errors) if errors else None,
         tags=list(first.tags),
         prompt_tokens=sum(sample.prompt_tokens for sample in samples),
@@ -329,6 +327,20 @@ def _aggregate_samples(samples: Sequence[CaseResult]) -> CaseResult:
         source_line=first.source_line,
         input_length=first.input_length,
     )
+
+
+def _sum_sample_latencies(samples: Sequence[CaseResult]) -> int | float | Decimal:
+    # A zero-duration sample contributes neither time nor a new numeric type.
+    latencies = [sample.latency_ms for sample in samples if sample.latency_ms]
+    if not latencies:
+        return samples[0].latency_ms
+    exact = sum((Fraction(latency) for latency in latencies), Fraction())
+    if any(isinstance(latency, Decimal) for latency in latencies):
+        return terminating_decimal(exact)
+    if all(isinstance(latency, int) for latency in latencies):
+        return exact.numerator
+    rounded = fraction_to_float(exact)
+    return rounded if rounded == exact else terminating_decimal(exact)
 
 
 def _mean_scores(samples: Sequence[CaseResult]) -> dict[str, float]:

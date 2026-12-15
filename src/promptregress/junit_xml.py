@@ -71,7 +71,6 @@ latency is exported as ``time="0.000000"``.
 """
 
 import errno
-import math
 import os
 import re
 import stat
@@ -86,7 +85,7 @@ from pathlib import Path
 from xml.etree.ElementTree import Element, ElementTree, SubElement, indent
 
 from promptregress._numeric import format_fraction
-from promptregress.gate import _fmt_pair, _is_finite_number
+from promptregress.gate import _fmt_pair, _fmt_precise, _is_finite_number
 from promptregress.models import CaseResult, Comparison, RunResult
 from promptregress.scorers import EXACT_KINDS, EXACT_PASS_FLOOR, GRADED_MEAN_FLOOR
 
@@ -878,7 +877,7 @@ def render_junit_xml(
 
 def format_score(value: float) -> str:
     """Format a score the way failure text and annotations print it."""
-    return _format_score(value)
+    return _fmt_precise(value)
 
 
 def failing_assertion(result: CaseResult) -> str:
@@ -907,7 +906,7 @@ def failure_message(result: CaseResult) -> str:
 def _first_failing_detail(result: CaseResult) -> str | None:
     for kind, value in result.scores.items():
         if _kind_failed(kind, value):
-            return f"{kind}={_format_score(value)}"
+            return f"{kind}={format_score(value)}"
     return None
 
 
@@ -915,14 +914,6 @@ def _kind_failed(kind: str, value: float) -> bool:
     if kind in EXACT_KINDS:
         return value < EXACT_PASS_FLOOR
     return value < GRADED_MEAN_FLOOR
-
-
-def _format_score(value: float) -> str:
-    if not math.isfinite(value):
-        if math.isnan(value):
-            return "nan"
-        return "inf" if value > 0 else "-inf"
-    return f"{value:.6f}"
 
 
 def _seconds(latency_ms: Fraction) -> str:

@@ -42,6 +42,8 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from promptregress.gate import _fmt_precise
+
 
 @dataclass(frozen=True)
 class ConformalResult:
@@ -272,4 +274,4 @@ def _predict_threshold(value: float) -> float:
 def _fmt_threshold(value: float) -> str:
     if not math.isfinite(value):
         return "+inf"
-    return f"{value:.6f}"
+    return _fmt_precise(value)

@@ -2,6 +2,7 @@
 
 import json
 import os
+from decimal import Decimal
 from pathlib import Path
 from threading import Event, Thread, current_thread
 
@@ -35,7 +36,7 @@ def test_audit_distinguishes_latencies_rounding_to_the_same_fraction(
     source = json.dumps(payload)
     for path, token in (("left.json", left), ("right.json", right), ("copy.json", equivalent)):
         Path(path).write_text(source.replace('"LATENCY"', token), encoding="utf-8")
-        assert load_comparison(path).baseline.results[0].latency_ms == float(left)
+        assert load_comparison(path).baseline.results[0].latency_ms == Decimal(token)
 
     for paths in (("left.json", "right.json"), ("right.json", "left.json")):
         assert main(["audit", *paths, "copy.json", "--json"]) == 0

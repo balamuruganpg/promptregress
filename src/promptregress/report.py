@@ -791,10 +791,8 @@ def run_to_dict(
 ) -> dict[str, Any]:
     """Map a run to report fields, optionally using Decimal for costs and oversized totals.
 
-    With ``exact_latency``, a finite latency total past the float range is a
-    Decimal. That includes a case latency at or above ``2**1024 - 2**970``,
-    which ``math.isfinite`` cannot convert. The mean uses the same exact
-    value when binary64 conversion raises.
+    With ``exact_latency``, case latencies, totals, and percentiles use a
+    Decimal where a float's JSON spelling would lose necessary precision.
     """
     if exact_latency and any(not _is_finite_number(case.latency_ms) for case in result.results):
         raise ValueError("non-finite case latency is not JSON compliant")
@@ -814,7 +812,9 @@ def run_to_dict(
         "total_tokens": result.total_tokens,
         "n_cached": result.n_cached,
         "stability": _stability_to_dict(result),
-        "results": [_case_result_to_dict(item) for item in result.results],
+        "results": [
+            _case_result_to_dict(item, exact_latency=exact_latency) for item in result.results
+        ],
     }
     if result.cost is not None:
         payload["cost"] = _cost_to_dict(result.cost, exact_costs=exact_costs)
@@ -1233,14 +1233,14 @@ def _row_to_dict(row: PairedRow) -> dict[str, Any]:
     }
 
 
-def _case_result_to_dict(result: CaseResult) -> dict[str, Any]:
+def _case_result_to_dict(result: CaseResult, *, exact_latency: bool) -> dict[str, Any]:
     payload = {
         "case_id": result.case_id,
         "output": result.output,
         "scores": dict(result.scores),
         "score": result.score,
         "passed": result.passed,
-        "latency_ms": _json_exact_latency(result.latency_ms),
+        "latency_ms": _json_exact_latency(result.latency_ms, exact_float=exact_latency),
         "prompt_tokens": result.prompt_tokens,
         "completion_tokens": result.completion_tokens,
         "total_tokens": result.total_tokens,

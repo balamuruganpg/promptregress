@@ -1,7 +1,6 @@
 """Extreme finite latencies stay exact in run and comparison JSON."""
 
 import json
-import sys
 from dataclasses import replace
 
 import pytest
@@ -84,8 +83,7 @@ def test_boundary_minus_one_latency_is_exact() -> None:
     results = payload["results"]
     assert isinstance(results, list)
     assert results[0]["latency_ms"] == latency
-    # This integer still converts, so the mean stays the rounded finite float.
-    assert payload["mean_latency_ms"] == sys.float_info.max
+    assert payload["mean_latency_ms"] == latency
 
 
 def test_two_10_308_latencies_sum_exactly() -> None:

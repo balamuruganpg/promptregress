@@ -112,8 +112,4 @@ def test_pareto_keeps_a_faster_paid_run_when_integer_latencies_round_together(
         assert rows["free"]["dominated_by"] is None
         assert rows["paid"]["on_frontier"] is True
         assert rows["paid"]["dominated_by"] is None
-        if origin == 0:
-            assert (rows["free"]["latency_ms"], rows["paid"]["latency_ms"]) == (1.0, 0.0)
-        else:
-            # JSON keeps the rounded float means. Dominance uses the exact integers.
-            assert rows["free"]["latency_ms"] == rows["paid"]["latency_ms"] == 9007199254740992.0
+        assert (rows["free"]["latency_ms"], rows["paid"]["latency_ms"]) == (origin + 1, origin)
