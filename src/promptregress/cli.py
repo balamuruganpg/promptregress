@@ -44,9 +44,9 @@ from promptregress.bayes import (
 from promptregress.cache import ResponseCache
 from promptregress.calibration import (
     calibrate_examples,
-    calibration_to_dict,
     format_calibration,
     load_calibration_jsonl,
+    render_calibration_json,
 )
 from promptregress.changepoint import (
     changepoint_to_dict,
@@ -1983,7 +1983,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
         conformal_alpha=float(args.conformal_alpha),
     )
     if args.out:
-        _write_json(str(args.out), calibration_to_dict(report))
+        atomic_write_text(str(args.out), render_calibration_json(report))
     print(format_calibration(report), end="")
     return 0
 
@@ -2269,7 +2269,7 @@ def _run_summary(result: RunResult) -> str:
         f"mean_score={_fmt_precise(result.mean_score)} pass_rate={result.pass_rate:.6f} "
         f"cases={result.n_cases} "
         f"mean_latency_ms={mean_latency_number(result.mean_latency_ms):.6f} "
-        f"p95_latency_ms={_fmt_at(result.p95_latency_ms, 6)} "
+        f"p95_latency_ms={_fmt_at(result._p95_latency_number(), 6)} "
         f"total_tokens={result.total_tokens}"
     )
     if result.cost is not None:

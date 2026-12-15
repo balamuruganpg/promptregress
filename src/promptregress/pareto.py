@@ -12,7 +12,7 @@ variants stay on the frontier. The comparison is exact. There is no
 
 Cost is the run's estimated USD (``cost.usd``). A missing ``cost`` object,
 or ``cost.usd`` of null, is a missing cost. Latency is the mean of per-case
-``latency_ms``. Means of integer latencies are compared exactly, so adjacent
+``latency_ms``. Means of saved latencies are compared exactly, so adjacent
 integers stay distinct above ``2**53``. JSON keeps the rounded float mean
 when it fits and the exact decimal mean on overflow.
 Text prints the exact mean when that float's six-decimal rendering disagrees
@@ -209,7 +209,11 @@ def point_from_run(run: RunResult, *, source: str) -> VariantPoint:
     if run.cost is not None and run.cost.usd is not None:
         cost = run.cost.exact_usd if run.cost.exact_usd is not None else run.cost.usd
     latency = run.mean_latency_ms
-    exact_latency = latency if isinstance(latency, Fraction) else _exact_integer_mean_latency(run)
+    exact_latency = (
+        run._exact_total_latency_ms() / len(run.results)
+        if run.results and (isinstance(latency, Fraction) or math.isfinite(latency))
+        else None
+    )
     return _validate(
         VariantPoint(
             name=run.config_name,
@@ -514,11 +518,11 @@ def _cost_matches(row: ParetoRow, text: str) -> bool:
 
 
 def _latency_matches(row: ParetoRow, text: str) -> bool:
-    exact = row.exact_latency_ms
-    if exact is not None:
-        return Fraction(Decimal(text)) == exact
     latency = row.latency_ms
     assert latency is not None
+    exact = row.exact_latency_ms
+    if exact is not None and (isinstance(latency, Fraction) or exact != latency):
+        return Fraction(Decimal(text)) == exact
     return float(text) == latency
 
 
@@ -707,19 +711,6 @@ def _axis_value(point: VariantPoint, axis: str) -> float | Decimal | Fraction:
             raise ValueError(f"variant {point.name!r}: missing latency")
         return point.latency_ms
     raise ValueError(f"unknown axis {axis!r}")
-
-
-def _exact_integer_mean_latency(run: RunResult) -> Fraction | None:
-    """Exact mean of saved integer latencies, or ``None`` when any case is not an int.
-
-    A rounded mean above ``2**53`` can make a faster run look tied with a slower one.
-    """
-    latencies = [result.latency_ms for result in run.results]
-    if not latencies or any(type(latency) is not int for latency in latencies):
-        return None
-    # int() keeps a saved integer above 2**53. float() would round it first.
-    total = sum(int(latency) for latency in latencies)
-    return Fraction(total, len(latencies))
 
 
 def _at_least_as_good(

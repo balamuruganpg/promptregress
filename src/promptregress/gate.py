@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
+from promptregress._numeric import is_finite_number as _is_finite_number
 from promptregress.models import Comparison, RunResult
 
 
@@ -27,7 +28,7 @@ class GateRule:
     min_candidate_pass_rate: float = 0.0
     require_significant: bool = False
     max_mean_drift: float | None = None
-    max_cost_usd: float | Decimal | None = None
+    max_cost_usd: int | float | Decimal | None = None
     max_p95_latency_ms: int | float | Decimal | None = None
 
 
@@ -46,7 +47,7 @@ def evaluate_gate(
     require_significant: bool = False,
     *,
     max_mean_drift: float | None = None,
-    max_cost_usd: float | Decimal | None = None,
+    max_cost_usd: int | float | Decimal | None = None,
     max_p95_latency_ms: int | float | Decimal | None = None,
     rule: GateRule | None = None,
 ) -> GateVerdict:
@@ -76,8 +77,8 @@ def evaluate_gate(
     the candidate run. ``None`` skips that check and records no reason.
     Cost uses the estimate already stored on the candidate. A missing
     estimate, an estimate whose ``usd`` is ``None``, or a non-finite or
-    negative ``usd`` fails a set cost budget. Latency uses
-    ``RunResult.p95_latency_ms``. A non-finite or negative p95 fails a set
+    negative ``usd`` fails a set cost budget. Latency uses the exact p95
+    interpolation. A non-finite or negative p95 fails a set
     latency budget. An equal finite non-negative cost or an equal finite
     non-negative p95 passes. A greater value fails. A ``Decimal`` cost or
     latency budget is the supplied value and is not rounded to binary64,
@@ -178,7 +179,7 @@ def evaluate_gate(
 def evaluate_run_budgets(
     result: RunResult,
     *,
-    max_cost_usd: float | Decimal | None = None,
+    max_cost_usd: int | float | Decimal | None = None,
     max_p95_latency_ms: int | float | Decimal | None = None,
 ) -> GateVerdict:
     """Cost and latency checks for a single run.
@@ -199,7 +200,7 @@ def evaluate_run_budgets(
 def budget_reasons(
     result: RunResult,
     *,
-    max_cost_usd: float | Decimal | None,
+    max_cost_usd: int | float | Decimal | None,
     max_p95_latency_ms: int | float | Decimal | None,
 ) -> list[str]:
     """Reasons for the cost and latency budgets that are set.
@@ -244,9 +245,9 @@ def _drift_reason(comparison: Comparison, max_mean_drift: float) -> str:
     return f"PASS drift: mean drift is within max_mean_drift ({detail})."
 
 
-def _cost_reason(result: RunResult, max_cost_usd: float | Decimal) -> str:
-    if isinstance(max_cost_usd, Decimal):
-        exact_budget = max_cost_usd
+def _cost_reason(result: RunResult, max_cost_usd: int | float | Decimal) -> str:
+    if isinstance(max_cost_usd, (int, Decimal)) and not isinstance(max_cost_usd, bool):
+        exact_budget = Decimal(max_cost_usd)
         if not exact_budget.is_finite():
             raise ValueError("max_cost_usd must be a finite number")
         as_float = _decimal_float(exact_budget)
@@ -255,10 +256,7 @@ def _cost_reason(result: RunResult, max_cost_usd: float | Decimal) -> str:
         budget = _budget_number(as_float, "max_cost_usd")
     else:
         exact_budget = None
-        try:
-            budget = _budget_number(max_cost_usd, "max_cost_usd")
-        except OverflowError:
-            return _unrounded_cost_reason(result, Decimal(max_cost_usd))
+        budget = _budget_number(max_cost_usd, "max_cost_usd")
     tiny_limit = f"${exact_budget:.6g}" if budget == 0.0 and exact_budget else None
     estimate = result.cost
     if estimate is None or estimate.usd is None:
@@ -357,7 +355,7 @@ def _usd_matches(text: str, value: Decimal) -> bool:
 
 
 def _latency_reason(result: RunResult, max_p95_latency_ms: int | float | Decimal) -> str:
-    observed = result.p95_latency_ms
+    observed = result._p95_latency_number()
     if isinstance(max_p95_latency_ms, Decimal):
         return _decimal_latency_reason(observed, max_p95_latency_ms)
     if isinstance(max_p95_latency_ms, int) and not isinstance(max_p95_latency_ms, bool):
@@ -517,15 +515,6 @@ def _fmt_pair(left: float, right: float) -> tuple[str, str]:
     """Format two numbers at the same precision, preserving their order."""
     places = 6 if left == right else _decision_places(left, right)
     return _fmt_at(left, places), _fmt_at(right, places)
-
-
-def _is_finite_number(value: int | float | Decimal) -> bool:
-    """Finite check that does not convert a huge integer to binary64."""
-    if isinstance(value, int):
-        return True
-    if isinstance(value, Decimal):
-        return value.is_finite()
-    return math.isfinite(value)
 
 
 def _decision_places(left: float, right: float) -> int:

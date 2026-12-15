@@ -8,7 +8,13 @@ from fractions import Fraction
 from statistics import mean
 from typing import Any, Literal
 
-from promptregress._numeric import fraction_to_float, interpolated_percentile, terminating_decimal
+from promptregress._numeric import (
+    exact_decimal_number,
+    fraction_to_float,
+    interpolated_percentile,
+    is_finite_number,
+    terminating_decimal,
+)
 
 Outcome = Literal["win", "loss", "tie"]
 PairwiseSide = Literal["baseline", "candidate", "tie"]
@@ -128,7 +134,7 @@ class CaseResult:
     scores: dict[str, float]
     score: float
     passed: bool
-    latency_ms: int | float
+    latency_ms: int | float | Decimal
     error: str | None = None
     tags: list[str] = field(default_factory=list)
     prompt_tokens: int = 0
@@ -211,7 +217,10 @@ class RunResult:
     def total_latency_ms(self) -> float:
         latencies = [result.latency_ms for result in self.results]
         try:
-            if not any(isinstance(latency, int) and abs(latency) > 2**53 for latency in latencies):
+            if not any(
+                isinstance(latency, Decimal) or (isinstance(latency, int) and abs(latency) > 2**53)
+                for latency in latencies
+            ):
                 return math.fsum(latencies)
         except OverflowError:
             # An overflowing partial sum can still cancel with later cases.
@@ -222,10 +231,11 @@ class RunResult:
         return sum((Fraction(result.latency_ms) for result in self.results), Fraction())
 
     def _total_latency_number(self) -> float | Decimal:
+        if any(isinstance(case.latency_ms, Decimal) for case in self.results):
+            return exact_decimal_number(self._exact_total_latency_ms())
         rounded = self.total_latency_ms
         if abs(rounded) >= sys.float_info.max and all(
-            isinstance(case.latency_ms, int) or math.isfinite(case.latency_ms)
-            for case in self.results
+            is_finite_number(case.latency_ms) for case in self.results
         ):
             exact = self._exact_total_latency_ms()
             if abs(exact) > sys.float_info.max:
@@ -237,10 +247,16 @@ class RunResult:
         """Mean case latency, retaining the exact quotient on float overflow."""
         if not self.results:
             return 0.0
-        try:
-            return float(mean(result.latency_ms for result in self.results))
-        except OverflowError:
-            return self._exact_total_latency_ms() / len(self.results)
+        latencies = [case.latency_ms for case in self.results]
+        binary_latencies = [latency for latency in latencies if not isinstance(latency, Decimal)]
+        if len(binary_latencies) == len(latencies):
+            try:
+                return float(mean(binary_latencies))
+            except OverflowError:
+                return self._exact_total_latency_ms() / len(latencies)
+        exact = self._exact_total_latency_ms() / len(latencies)
+        rounded = fraction_to_float(exact)
+        return rounded if math.isfinite(rounded) else exact
 
     @property
     def p95_latency_ms(self) -> int | float | Decimal:
@@ -248,15 +264,11 @@ class RunResult:
 
         An empty run is ``0``. One case returns that case's latency. A
         rounded float is used where it fits, with exact values for integral
-        percentiles that would lose digits and for overflow.
+        percentiles that would lose digits and for overflow. Gates and
+        reports use the exact interpolation.
         """
-        if not self.results:
-            return 0.0
-        if len(self.results) == 1:
-            return self.results[0].latency_ms
-        latencies = sorted(result.latency_ms for result in self.results)
-        interpolated = interpolated_percentile(latencies, Fraction(19, 20))
-        if isinstance(interpolated, float):
+        interpolated = self._p95_latency()
+        if not isinstance(interpolated, Fraction):
             return interpolated
         rounded = fraction_to_float(interpolated)
         if interpolated.denominator == 1 and interpolated.numerator != rounded:
@@ -264,6 +276,26 @@ class RunResult:
         if abs(rounded) >= sys.float_info.max and abs(interpolated) > sys.float_info.max:
             return terminating_decimal(interpolated)
         return rounded
+
+    def _p95_latency_number(self) -> int | float | Decimal:
+        """Exact p95 for budget comparisons and serialization."""
+        interpolated = self._p95_latency()
+        if not isinstance(interpolated, Fraction):
+            return interpolated
+        rounded = fraction_to_float(interpolated)
+        if rounded == interpolated and Fraction(str(rounded)) == interpolated:
+            return rounded
+        if interpolated.denominator == 1:
+            return interpolated.numerator
+        return terminating_decimal(interpolated)
+
+    def _p95_latency(self) -> int | float | Decimal | Fraction:
+        if not self.results:
+            return 0.0
+        if len(self.results) == 1:
+            return self.results[0].latency_ms
+        latencies = sorted(result.latency_ms for result in self.results)
+        return interpolated_percentile(latencies, Fraction(19, 20))
 
     @property
     def total_prompt_tokens(self) -> int:

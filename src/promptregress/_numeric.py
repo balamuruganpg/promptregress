@@ -25,6 +25,23 @@ def terminating_decimal(value: Fraction) -> Decimal:
         raise ValueError("value has no exact finite decimal representation") from exc
 
 
+def exact_decimal_number(value: Fraction) -> float | Decimal:
+    """Keep a float when its JSON spelling represents the exact value."""
+    rounded = fraction_to_float(value)
+    if math.isfinite(rounded) and Fraction(str(rounded)) == value:
+        return rounded
+    return terminating_decimal(value)
+
+
+def is_finite_number(value: int | float | Decimal) -> bool:
+    """Check finiteness without converting exact numbers to binary64."""
+    if isinstance(value, int):
+        return True
+    if isinstance(value, Decimal):
+        return value.is_finite()
+    return math.isfinite(value)
+
+
 def mean_latency_number(value: float | Fraction) -> float | Decimal:
     """Represent a mean as a number without rounding an oversized rational."""
     if isinstance(value, float):
@@ -74,7 +91,7 @@ def linear_percentile(
 
 
 def interpolated_percentile(
-    ordered: Sequence[int | float], probability: Fraction | float
+    ordered: Sequence[int | float | Decimal], probability: Fraction | float
 ) -> Fraction | float:
     """Return the exact interpolation, retaining float ties and non-finite endpoints."""
     rank = Fraction(probability) * (len(ordered) - 1)
@@ -84,9 +101,9 @@ def interpolated_percentile(
     if isinstance(low, float) and low == high:
         return low
     if isinstance(low, float) and not math.isfinite(low):
-        if isinstance(high, int) or math.isfinite(high):
+        if is_finite_number(high):
             return low
-        return low * float(1 - weight) + high * float(weight)
+        return low * float(1 - weight) + float(high) * float(weight)
     if isinstance(high, float) and not math.isfinite(high):
         return high
     start, end = Fraction(low), Fraction(high)

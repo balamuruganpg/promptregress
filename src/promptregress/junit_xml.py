@@ -75,6 +75,7 @@ import math
 import os
 import re
 import stat
+import sys
 import tempfile
 import threading
 from collections.abc import Iterator, Mapping, Sequence
@@ -85,7 +86,7 @@ from io import BytesIO
 from pathlib import Path
 from xml.etree.ElementTree import Element, ElementTree, SubElement, indent
 
-from promptregress._numeric import fraction_to_float, terminating_decimal
+from promptregress._numeric import terminating_decimal
 from promptregress.gate import _fmt_pair, _is_finite_number
 from promptregress.models import CaseResult, Comparison, RunResult
 from promptregress.scorers import EXACT_KINDS, EXACT_PASS_FLOOR, GRADED_MEAN_FLOOR
@@ -928,8 +929,7 @@ def _format_score(value: float) -> str:
 def _seconds(latency_ms: Fraction) -> str:
     """Convert to seconds and retain finite values beyond the float range."""
     seconds = latency_ms / 1000
-    rounded = fraction_to_float(seconds)
-    value = rounded if math.isfinite(rounded) else terminating_decimal(seconds)
+    value = terminating_decimal(seconds) if seconds > sys.float_info.max else float(seconds)
     return f"{value:.6f}"
 
 

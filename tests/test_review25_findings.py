@@ -261,7 +261,7 @@ def test_risk_training_overflow_is_an_error_exit(
 
 
 def test_write_json_roundtrips_signed_infinity(tmp_path: Path) -> None:
-    """``compare_runs`` stores signed infinity; ``write_json`` emits it and loaders return it."""
+    """JSON carries overflow as a signed string and comparison loading restores the float."""
     baseline = run_with([("a", _EDGE, True)], "baseline")
     candidate = run_with([("a", -_EDGE, False)], "candidate")
     comparison = compare_runs(baseline, candidate, n_boot=20, seed=1)
@@ -276,10 +276,10 @@ def test_write_json_roundtrips_signed_infinity(tmp_path: Path) -> None:
     assert "NaN" not in text
     assert "-Infinity" in text
     payload = json.loads(text)
-    assert payload["mean_diff"] == comparison.mean_diff
-    assert payload["ci_low"] == comparison.ci_low
-    assert payload["ci_high"] == comparison.ci_high
-    assert payload["per_case"][0]["diff"] == -math.inf
+    assert payload["mean_diff"] == "-Infinity"
+    assert payload["ci_low"] == "-Infinity"
+    assert payload["ci_high"] == "-Infinity"
+    assert payload["per_case"][0]["diff"] == "-Infinity"
     assert payload["baseline"]["results"][0]["score"] == _EDGE
     assert payload["candidate"]["results"][0]["score"] == -_EDGE
 
@@ -313,9 +313,9 @@ def test_write_json_roundtrips_positive_infinity_and_slice(tmp_path: Path) -> No
     path = tmp_path / "cmp.json"
     write_json(comparison, path)
     payload = json.loads(path.read_text(encoding="utf-8"))
-    assert payload["per_case"][0]["diff"] == math.inf
-    assert payload["slices"][0]["mean_diff"] == math.inf
-    assert payload["slices"][0]["ci_low"] == comparison.slices[0].ci_low
+    assert payload["per_case"][0]["diff"] == "Infinity"
+    assert payload["slices"][0]["mean_diff"] == "Infinity"
+    assert payload["slices"][0]["ci_low"] == "Infinity"
     assert payload["mean_diff"] == comparison.mean_diff
 
     loaded = load_comparison(path)

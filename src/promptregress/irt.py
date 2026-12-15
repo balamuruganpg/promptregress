@@ -596,12 +596,7 @@ def _case_result(item: object, label: str, index: int) -> CaseResult:
         if not isinstance(key, str):
             raise ValueError(f"{label}: results[{index}].scores must map strings to numbers")
         scores[key] = _require_finite(value, f"{label}: results[{index}].scores")
-    latency = item.get("latency_ms", 0.0)
-    latency_ms = (
-        latency
-        if isinstance(latency, int) and not isinstance(latency, bool)
-        else _require_finite(latency, f"{label}: results[{index}].latency_ms")
-    )
+    latency_ms = _case_latency(item.get("latency_ms", 0.0), f"{label}: results[{index}].latency_ms")
     error = item.get("error")
     if error is not None and not isinstance(error, str):
         raise ValueError(f"{label}: results[{index}].error must be a string or null")
@@ -634,6 +629,17 @@ def _case_result(item: object, label: str, index: int) -> CaseResult:
         if "input_length" in item
         else None,
     )
+
+
+def _case_latency(value: object, label: str) -> int | float | Decimal:
+    # The writer uses an explicit zero exponent for saved exact case latencies.
+    if isinstance(value, _ReportFloat) and value.has_exact_latency():
+        value = value.latency_number()
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, Decimal) and value.is_finite():
+        return value
+    return _require_finite(value, label)
 
 
 def _parse_cost(raw: object, label: str) -> CostEstimate | None:

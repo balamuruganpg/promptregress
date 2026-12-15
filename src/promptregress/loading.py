@@ -5,6 +5,7 @@ import io
 import json
 import math
 import re
+import sys
 from bisect import bisect_left
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
@@ -382,6 +383,9 @@ def loads_strict_json(text: str, *, parse_float: Callable[[str], object] = float
     return json.loads(text, object_pairs_hook=_strict_object_pairs, parse_float=parse_float)
 
 
+_EXACT_LATENCY_EXPONENT = "e+0"
+
+
 class _JSONFloat(float):
     """A JSON float that retains its source digits for exact numeric fields."""
 
@@ -391,6 +395,48 @@ class _JSONFloat(float):
         number = super().__new__(cls, text)
         number.source = text
         return number
+
+    def latency_number(self) -> float | Decimal:
+        """Restore exact latency spellings that would change in binary64."""
+        exact = Decimal(self.source)
+        if not self.has_exact_latency() and exact == Decimal(str(float(self))):
+            return float(self)
+        return exact
+
+    def has_exact_latency(self) -> bool:
+        return self.source.endswith(_EXACT_LATENCY_EXPONENT)
+
+
+class _ExactLatency(Decimal):
+    """A latency whose full decimal precision must survive a reload."""
+
+
+def _json_latency_number(value: int | float | Decimal) -> int | float | Decimal:
+    """Use the decimal encoder when a latency integer exceeds the JSON digit limit."""
+    limit = sys.get_int_max_str_digits() if hasattr(sys, "get_int_max_str_digits") else 0
+    if limit and isinstance(value, int) and value.bit_length() > 3 * limit:
+        exact = Decimal(value)
+        if exact.adjusted() >= limit:
+            return exact
+    return value
+
+
+def _json_exact_latency(value: int | float | Decimal) -> int | float | Decimal:
+    number = _json_latency_number(value)
+    return _ExactLatency(number) if isinstance(number, Decimal) else number
+
+
+def _json_score_difference(value: float) -> float | str:
+    """Represent a signed overflow in a derived score as a JSON string."""
+    if math.isinf(value):
+        return "-Infinity" if value < 0 else "Infinity"
+    return value
+
+
+def _read_score_overflow(value: object) -> object:
+    if isinstance(value, str) and value in ("Infinity", "-Infinity"):
+        return float(value)
+    return value
 
 
 def _dumps_with_decimals(
@@ -402,13 +448,23 @@ def _dumps_with_decimals(
 ) -> str:
     """Emit Decimals as JSON numbers with their original precision."""
     amounts: dict[str, str] = {}
+    limit = sys.get_int_max_str_digits() if hasattr(sys, "get_int_max_str_digits") else 0
 
     def encode_amount(value: object) -> str:
         if not isinstance(value, Decimal) or not value.is_finite():
             raise TypeError(f"Object of type {type(value).__name__} is not a finite JSON number")
         # Random markers keep the replacement independent of report content.
         marker = uuid4().hex
-        amounts[json.dumps(marker)] = str(value)
+        number = (
+            format(value, "f") + _EXACT_LATENCY_EXPONENT
+            if isinstance(value, _ExactLatency)
+            else str(value)
+        )
+        digits = number.lstrip("-")
+        # An exponent preserves the number while routing around parse_int's digit cap.
+        if limit and len(digits) > limit and digits.isdigit():
+            number += "e0"
+        amounts[json.dumps(marker)] = number
         return marker
 
     text = json.dumps(

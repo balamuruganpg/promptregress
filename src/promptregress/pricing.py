@@ -13,6 +13,7 @@ an echo provider whose model is absent from the table. A bad file raises
 """
 
 import math
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -128,6 +129,7 @@ def cost_delta(
 
     ``None`` when either side has no numeric estimate. The note joins the
     notes that are set. Both numeric and note-free returns ``(delta, None)``.
+    A delta above the float range or rounded to zero is kept as a Decimal.
     """
     notes = [item.note for item in (baseline, candidate) if item.note]
     note = "; ".join(notes) if notes else None
@@ -138,7 +140,9 @@ def cost_delta(
     if before is not None and after is not None and before.is_finite() and after.is_finite():
         exact = Fraction(after) - Fraction(before)
         rounded = fraction_to_float(exact)
-        return (rounded if math.isfinite(rounded) else terminating_decimal(exact)), note
+        if abs(exact) > sys.float_info.max or (rounded == 0.0 and exact):
+            return terminating_decimal(exact), note
+        return rounded, note
     return float(candidate.usd) - float(baseline.usd), note
 
 

@@ -30,8 +30,11 @@ import json
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from decimal import Context, Decimal
+from fractions import Fraction
 from pathlib import Path
 
+from promptregress._numeric import binary_units, fraction_to_float, terminating_decimal
 from promptregress.conformal import (
     ConformalResult,
     calibrate_threshold,
@@ -39,7 +42,7 @@ from promptregress.conformal import (
     format_conformal,
 )
 from promptregress.gate import _decision_places
-from promptregress.loading import strip_utf8_bom_text
+from promptregress.loading import _dumps_with_decimals, strip_utf8_bom_text
 from promptregress.models import AssertionSpec, Case, JudgeAgreement, RunResult
 from promptregress.providers import Provider
 from promptregress.scorers import GRADED_MEAN_FLOOR, ScoringContext, score_case
@@ -74,7 +77,7 @@ class CalibrationReport:
     n: int
     pearson: float | None
     spearman: float | None
-    mae: float
+    mae: float | Decimal
     threshold: float
     kappa: float | None
     raw_agreement: float
@@ -136,20 +139,42 @@ class CalibrationExample:
 
 def pearson(left: Sequence[float], right: Sequence[float]) -> float | None:
     """Pearson correlation, or ``None`` if it is undefined."""
-    xs = _pair(left, right, "scores")
-    n = len(xs[0])
+    xs, ys = _pair(left, right, "scores")
+    n = len(xs)
     if n < 2:
         return None
-    mean_x = sum(xs[0]) / n
-    mean_y = sum(xs[1]) / n
-    diff_x = [value - mean_x for value in xs[0]]
-    diff_y = [value - mean_y for value in xs[1]]
-    numerator = sum(a * b for a, b in zip(diff_x, diff_y, strict=True))
-    sum_x = math.sqrt(sum(value * value for value in diff_x))
-    sum_y = math.sqrt(sum(value * value for value in diff_y))
-    if sum_x == 0.0 or sum_y == 0.0:
+    # The units of each series and the common factor n cancel in the ratio.
+    centered_x = _centered_units(xs)
+    centered_y = _centered_units(ys)
+    sum_x = sum(value * value for value in centered_x)
+    sum_y = sum(value * value for value in centered_y)
+    if not sum_x or not sum_y:
         return None
-    return numerator / (sum_x * sum_y)
+    cross = sum(a * b for a, b in zip(centered_x, centered_y, strict=True))
+    context = Context(prec=34)
+    squared = context.divide(Decimal(cross * cross), Decimal(sum_x * sum_y))
+    magnitude = float(context.sqrt(squared))
+    return -magnitude if cross < 0 else magnitude
+
+
+def _centered_units(values: Sequence[float]) -> list[int]:
+    units, _ = binary_units(values)
+    total = sum(units)
+    return [len(units) * value - total for value in units]
+
+
+def _mean_absolute_error(left: Sequence[float], right: Sequence[float]) -> float | Decimal:
+    total = sum(
+        (abs(Fraction(a) - Fraction(b)) for a, b in zip(left, right, strict=True)), Fraction()
+    )
+    average = total / len(left)
+    rounded = fraction_to_float(average)
+    if math.isfinite(rounded):
+        return rounded
+    try:
+        return terminating_decimal(average)
+    except ValueError:
+        return Context(prec=34).divide(Decimal(average.numerator), Decimal(average.denominator))
 
 
 def spearman(left: Sequence[float], right: Sequence[float]) -> float | None:
@@ -203,7 +228,7 @@ def calibrate(
         n=len(judge),
         pearson=pearson(judge, human),
         spearman=spearman(judge, human),
-        mae=sum(abs(a - b) for a, b in zip(judge, human, strict=True)) / len(judge),
+        mae=_mean_absolute_error(judge, human),
         threshold=cut,
         kappa=kappa,
         raw_agreement=agreement,
@@ -409,6 +434,11 @@ def calibration_to_dict(report: CalibrationReport) -> dict[str, object]:
     return payload
 
 
+def render_calibration_json(report: CalibrationReport) -> str:
+    """Render calibration metrics as strict JSON."""
+    return _dumps_with_decimals(calibration_to_dict(report), indent=2, allow_nan=False) + "\n"
+
+
 def format_calibration(report: CalibrationReport) -> str:
     """Human table plus a JSON document. Ends with a newline.
 
@@ -452,8 +482,7 @@ def format_calibration(report: CalibrationReport) -> str:
     if report.notes:
         lines.extend(["", "notes:"])
         lines.extend(f"- {note}" for note in report.notes)
-    lines.extend(["", json.dumps(calibration_to_dict(report), indent=2), ""])
-    return "\n".join(lines)
+    return "\n".join(lines) + "\n\n" + render_calibration_json(report)
 
 
 def fleiss_kappa(ratings: Sequence[Sequence[int]]) -> float | None:

@@ -23,7 +23,12 @@ from promptregress.gate import (
     evaluate_gate,
 )
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
-from promptregress.loading import _dumps_with_decimals
+from promptregress.loading import (
+    _dumps_with_decimals,
+    _json_exact_latency,
+    _json_latency_number,
+    _json_score_difference,
+)
 from promptregress.models import (
     DEFAULT_BOOTSTRAP_RESAMPLES,
     DEFAULT_BOOTSTRAP_SEED,
@@ -55,12 +60,9 @@ def write_json(
     ``failure_clusters`` is included only when the caller passes a list
     (including an empty list). ``None`` leaves the report unchanged.
 
-    Finite numbers are strict JSON. A NaN still raises ``ValueError``.
-    Signed infinities, which :func:`promptregress.stats.compare_runs` stores
-    when a difference of finite scores does not fit, are written as
-    ``Infinity`` and ``-Infinity``. :func:`json.loads` reads those tokens
-    back as the same floats, and :func:`promptregress.risk.load_comparison`
-    returns the comparison unchanged.
+    The report is strict JSON. Score differences that overflow are written
+    as signed strings, ``"Infinity"`` or ``"-Infinity"``. Loading the report with
+    :func:`promptregress.risk.load_comparison` recomputes them from the scores.
     """
     _write_text(
         path,
@@ -84,7 +86,7 @@ def render_json(
         embedder=embedder,
         exact_costs=True,
     )
-    return _dumps_comparison(payload)
+    return _dumps_report(payload, allow_nan=False) + "\n"
 
 
 def write_markdown(
@@ -738,9 +740,9 @@ def comparison_to_dict(
         "candidate": run_to_dict(
             comparison.candidate, exact_costs=exact_costs, exact_latency=exact_costs
         ),
-        "mean_diff": comparison.mean_diff,
-        "ci_low": comparison.ci_low,
-        "ci_high": comparison.ci_high,
+        "mean_diff": _json_score_difference(comparison.mean_diff),
+        "ci_low": _json_score_difference(comparison.ci_low),
+        "ci_high": _json_score_difference(comparison.ci_high),
         "alpha": comparison.alpha,
         "ci_method": comparison.ci_method,
         "mcnemar_p": comparison.mcnemar_p,
@@ -804,7 +806,9 @@ def run_to_dict(
         "pass_rate": result.pass_rate,
         "total_latency_ms": total_latency,
         "mean_latency_ms": mean_latency_number(result.mean_latency_ms),
-        "p95_latency_ms": result.p95_latency_ms,
+        "p95_latency_ms": _json_latency_number(result._p95_latency_number())
+        if exact_latency
+        else result.p95_latency_ms,
         "total_prompt_tokens": result.total_prompt_tokens,
         "total_completion_tokens": result.total_completion_tokens,
         "total_tokens": result.total_tokens,
@@ -1126,7 +1130,7 @@ def _html_case_group(
     *,
     index: int,
     drift: float | None,
-    latency: float | None,
+    latency: float | Decimal | None,
     case_input: str,
     colspan: int,
 ) -> list[str]:
@@ -1221,7 +1225,7 @@ def _row_to_dict(row: PairedRow) -> dict[str, Any]:
         "candidate_output": row.candidate_output,
         "baseline_score": row.baseline_score,
         "candidate_score": row.candidate_score,
-        "diff": row.diff,
+        "diff": _json_score_difference(row.diff),
         "baseline_passed": row.baseline_passed,
         "candidate_passed": row.candidate_passed,
         "outcome": row.outcome,
@@ -1236,7 +1240,7 @@ def _case_result_to_dict(result: CaseResult) -> dict[str, Any]:
         "scores": dict(result.scores),
         "score": result.score,
         "passed": result.passed,
-        "latency_ms": result.latency_ms,
+        "latency_ms": _json_exact_latency(result.latency_ms),
         "prompt_tokens": result.prompt_tokens,
         "completion_tokens": result.completion_tokens,
         "total_tokens": result.total_tokens,
@@ -1289,9 +1293,9 @@ def _slice_to_dict(item: SliceSummary) -> dict[str, Any]:
     return {
         "tag": item.tag,
         "n": item.n,
-        "mean_diff": item.mean_diff,
-        "ci_low": item.ci_low,
-        "ci_high": item.ci_high,
+        "mean_diff": _json_score_difference(item.mean_diff),
+        "ci_low": _json_score_difference(item.ci_low),
+        "ci_high": _json_score_difference(item.ci_high),
         "wins": item.wins,
         "losses": item.losses,
         "ties": item.ties,
@@ -1303,7 +1307,7 @@ def _failure_cluster_to_dict(cluster: FailureCluster) -> dict[str, Any]:
         "label_terms": list(cluster.label_terms),
         "case_ids": list(cluster.case_ids),
         "size": cluster.size,
-        "mean_score_drop": cluster.mean_score_drop,
+        "mean_score_drop": _json_score_difference(cluster.mean_score_drop),
     }
 
 
@@ -1490,7 +1494,7 @@ def _html_run_row(result: RunResult, mean_score: str) -> str:
 def _text_usage(result: RunResult, label: str) -> list[str]:
     return [
         f"{label}_mean_latency_ms={mean_latency_number(result.mean_latency_ms):.6f}",
-        f"{label}_p95_latency_ms={_fmt_at(result.p95_latency_ms, 6)}",
+        f"{label}_p95_latency_ms={_fmt_at(result._p95_latency_number(), 6)}",
         f"{label}_total_tokens={result.total_tokens}",
         f"{label}_cached_cases={result.n_cached}",
     ]
@@ -1553,7 +1557,7 @@ def _markdown_usage(comparison: Comparison) -> list[str]:
 def _usage_row(result: RunResult) -> str:
     return (
         f"| {_cell(result.config_name)} | {mean_latency_number(result.mean_latency_ms):.6f} | "
-        f"{_fmt_at(result.p95_latency_ms, 6)} | {result.total_tokens} | {result.n_cached} |"
+        f"{_fmt_at(result._p95_latency_number(), 6)} | {result.total_tokens} | {result.n_cached} |"
     )
 
 
@@ -1652,7 +1656,7 @@ def _html_usage_row(result: RunResult) -> str:
         "<tr>"
         f"<td>{_html(result.config_name)}</td>"
         f'<td class="num">{_num(mean_latency_number(result.mean_latency_ms))}</td>'
-        f'<td class="num">{_fmt_at(result.p95_latency_ms, 6)}</td>'
+        f'<td class="num">{_fmt_at(result._p95_latency_number(), 6)}</td>'
         f'<td class="num">{result.total_tokens}</td>'
         f'<td class="num">{result.n_cached}</td>'
         "</tr>"
@@ -1809,36 +1813,9 @@ def _pairwise_to_dict(summary: PairwiseSummary) -> dict[str, Any]:
     }
 
 
-def _dumps_comparison(payload: dict[str, Any]) -> str:
-    """Serialize a comparison payload, preserving signed infinities.
-
-    Finite reports use ``allow_nan=False``, so a NaN still raises
-    ``ValueError`` and the bytes of an ordinary report do not change.
-    ``Infinity`` and ``-Infinity`` are the form :func:`json.loads` reads
-    back as the floats :func:`promptregress.stats.compare_runs` stored.
-    """
-    try:
-        text = _dumps_report(payload, allow_nan=False)
-    except ValueError as exc:
-        if _contains_nan(payload) or "Out of range float" not in str(exc):
-            raise
-        text = _dumps_report(payload, allow_nan=True)
-    return text + "\n"
-
-
 def _dumps_report(payload: dict[str, Any], *, allow_nan: bool) -> str:
     """Emit Decimals as JSON numbers with their original precision."""
     return _dumps_with_decimals(payload, indent=2, allow_nan=allow_nan)
-
-
-def _contains_nan(value: object) -> bool:
-    if isinstance(value, float):
-        return math.isnan(value)
-    if isinstance(value, dict):
-        return any(_contains_nan(item) for item in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_contains_nan(item) for item in value)
-    return False
 
 
 def _write_text(path: str | Path, text: str) -> None:

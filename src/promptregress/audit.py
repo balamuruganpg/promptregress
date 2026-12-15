@@ -66,7 +66,13 @@ from typing import Literal
 
 from promptregress.irt import fit_runs
 from promptregress.junit_xml import strip_unpaired_surrogates
-from promptregress.loading import SuiteError, load_suite, strip_utf8_bom_text
+from promptregress.loading import (
+    SuiteError,
+    _JSONFloat,
+    _read_score_overflow,
+    load_suite,
+    strip_utf8_bom_text,
+)
 from promptregress.models import AssertionSpec, Case, CaseResult, RunResult
 from promptregress.report import _pooled_config_names
 from promptregress.risk import _comparison_from_payload, _parse_comparison_json
@@ -559,11 +565,11 @@ def _validate_ci_endpoints(fields: dict[str, object], label: str) -> None:
     bounds = []
     for key in ("ci_low", "ci_high"):
         if key in fields:
-            value = fields[key]
+            value = _read_score_overflow(fields[key])
             if isinstance(value, (int, _RoundedNumber)) and not isinstance(value, bool):
                 bounds.append(_decimal_order_key(value))
             elif isinstance(value, float) and math.isinf(value):
-                # Bare signed infinities sort beyond every exact finite JSON number.
+                # Signed infinities sort beyond every exact finite JSON number.
                 bounds.append((-1 if value < 0 else 1, Decimal(value), Decimal(0)))
             else:
                 raise ValueError(f"{label}{key} must be a number")
@@ -591,23 +597,18 @@ def _validate_counts(fields: dict[str, object], keys: tuple[str, ...], label: st
                 raise ValueError(f"{label}{key} must be a non-negative integer")
 
 
-class _RoundedNumber(float):
+class _RoundedNumber(_JSONFloat):
     exact: Decimal | str
-
-    def __new__(cls, rounded: float, exact: Decimal | str) -> "_RoundedNumber":
-        value = super().__new__(cls, rounded)
-        value.exact = exact
-        return value
 
 
 def _audit_float(token: str) -> float:
     """Keep the exact JSON number alongside its binary64 conversion."""
-    rounded = float(token)
+    number = _RoundedNumber(token)
     try:
-        exact = Decimal(token)
+        number.exact = Decimal(token)
     except InvalidOperation:
-        return _RoundedNumber(rounded, _canonical_extreme_decimal(token))
-    return _RoundedNumber(rounded, exact)
+        number.exact = _canonical_extreme_decimal(token)
+    return number
 
 
 def _canonical_extreme_decimal(token: str) -> str:

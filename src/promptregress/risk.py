@@ -45,6 +45,7 @@ import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from statistics import mean
@@ -436,9 +437,8 @@ def _comparison_from_payload(
 ) -> Comparison:
     baseline = _run_side(payload, "baseline", target)
     candidate = _run_side(payload, "candidate", target)
-    # Validate before compare_runs so a non-finite score fails here, with
-    # a risk message, instead of inside the bootstrap.
-    labeled_cases(
+    # Validate case pairing here. Training validates binary64 risk features separately.
+    _pairs(
         Comparison(
             baseline=baseline,
             candidate=candidate,
@@ -971,7 +971,7 @@ def _require_case_id(case: CaseResult, side: str) -> str:
 
 
 def _finite(value: object, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         raise ValueError(f"{label} must be a finite number")
     try:
         number = float(value)

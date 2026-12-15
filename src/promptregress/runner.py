@@ -4,7 +4,9 @@ import math
 import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 
+from promptregress._numeric import exact_decimal_number
 from promptregress.cache import ResponseCache
 from promptregress.models import Case, CaseResult, RunResult, Suite
 from promptregress.providers import (
@@ -308,7 +310,9 @@ def _aggregate_samples(samples: Sequence[CaseResult]) -> CaseResult:
         scores=_mean_scores(samples),
         score=mean,
         passed=mean >= 0.5,
-        latency_ms=sum(sample.latency_ms for sample in samples),
+        latency_ms=exact_decimal_number(
+            sum((Fraction(sample.latency_ms) for sample in samples), Fraction())
+        ),
         error="; ".join(errors) if errors else None,
         tags=list(first.tags),
         prompt_tokens=sum(sample.prompt_tokens for sample in samples),

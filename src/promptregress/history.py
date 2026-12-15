@@ -27,12 +27,13 @@ records. The table omits it only when the summary would be empty. An
 integer that does not fit in a float is a hard error with that same
 ``path:line`` wording, not a skipped line. Infinity stays a value: history
 prints it, trend warns and skips it, and changepoint reports it as non-finite.
+Comparison differences and confidence bounds use signed infinity strings
+on disk when they overflow. The reader restores those derived fields.
 """
 
 import json
 import math
 import os
-import sys
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -45,13 +46,19 @@ from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import (
     DuplicateJSONKeyError,
     _dumps_with_decimals,
+    _json_exact_latency,
+    _json_latency_number,
+    _json_score_difference,
     _JSONFloat,
+    _read_score_overflow,
     _strict_object_pairs,
     loads_strict_json,
 )
 from promptregress.models import Comparison, RunResult
 
 _SPARK = "▁▂▃▄▅▆▇█"
+_DIFFERENCE_FIELDS = ("mean_diff", "ci_low", "ci_high")
+_LATENCY_FIELDS = ("mean_latency_ms", "p95_latency_ms")
 
 
 def utc_now() -> str:
@@ -96,7 +103,7 @@ def make_run_record(
             "mean_score": result.mean_score,
             "pass_rate": result.pass_rate,
             "mean_latency_ms": mean_latency_number(result.mean_latency_ms),
-            "p95_latency_ms": result.p95_latency_ms,
+            "p95_latency_ms": result._p95_latency_number(),
             "total_tokens": result.total_tokens,
             "n_cases": result.n_cases,
         },
@@ -130,7 +137,7 @@ def make_compare_record(
         "ties": comparison.ties,
         "gate_passed": gate_passed,
         "mean_latency_ms": mean_latency_number(comparison.candidate.mean_latency_ms),
-        "p95_latency_ms": comparison.candidate.p95_latency_ms,
+        "p95_latency_ms": comparison.candidate._p95_latency_number(),
         "total_tokens": comparison.candidate.total_tokens,
         "n_cases": comparison.candidate.n_cases,
     }
@@ -161,6 +168,21 @@ def append_history(record: Mapping[str, Any], path: str | Path | None = None) ->
     """
     target = default_history_path() if path is None else Path(path)
     payload = dict(record)
+    metrics = payload.get("metrics")
+    if isinstance(metrics, dict):
+        metrics = metrics.copy()
+        p95 = metrics.get("p95_latency_ms")
+        if isinstance(p95, (int, float, Decimal)):
+            metrics["p95_latency_ms"] = _json_exact_latency(p95)
+        latency_mean = metrics.get("mean_latency_ms")
+        if isinstance(latency_mean, (int, float, Decimal)):
+            metrics["mean_latency_ms"] = _json_latency_number(latency_mean)
+        if payload.get("command") == "compare":
+            for field in _DIFFERENCE_FIELDS:
+                value = metrics.get(field)
+                if isinstance(value, float):
+                    metrics[field] = _json_score_difference(value)
+        payload["metrics"] = metrics
     try:
         line = json.dumps(payload, ensure_ascii=False)
     except TypeError:
@@ -222,7 +244,7 @@ def load_history(
         integer_error = None
         try:
             try:
-                payload = loads_strict_json(line, parse_float=_history_float)
+                payload = loads_strict_json(line, parse_float=_JSONFloat)
             except (json.JSONDecodeError, DuplicateJSONKeyError):
                 raise
             except ValueError as exc:
@@ -253,22 +275,24 @@ def load_history(
         if not isinstance(payload, dict):
             notes.append(f"{where}: row is not an object")
             continue
+        metrics = payload.get("metrics")
+        if isinstance(metrics, dict):
+            if payload.get("command") == "compare":
+                for field in _DIFFERENCE_FIELDS:
+                    if field in metrics:
+                        metrics[field] = _read_score_overflow(metrics[field])
+            for field in _LATENCY_FIELDS:
+                value = metrics.get(field)
+                if isinstance(value, _JSONFloat):
+                    try:
+                        metrics[field] = value.latency_number()
+                    except InvalidOperation:
+                        continue
         problem = _metrics_type_problem(payload)
         if problem is not None:
             notes.append(f"{where}: {problem}")
         if "timestamp" in payload and not isinstance(payload["timestamp"], str):
             notes.append(f"{where}: timestamp must be a string")
-        metrics = payload.get("metrics")
-        if isinstance(metrics, dict):
-            for field in ("mean_latency_ms", "p95_latency_ms"):
-                value = metrics.get(field)
-                if isinstance(value, _JSONFloat):
-                    try:
-                        exact = Decimal(value.source)
-                    except InvalidOperation:
-                        continue
-                    if exact.copy_abs() > sys.float_info.max:
-                        metrics[field] = exact
         score = metrics.get("mean_score") if isinstance(metrics, dict) else None
         if isinstance(score, float) and (
             math.isnan(score) or (warn_on_infinite_scores and math.isinf(score))
@@ -276,11 +300,6 @@ def load_history(
             notes.append(f"{where}: non-finite metrics.mean_score is skipped by trend")
         records.append(payload)
     return records, notes
-
-
-def _history_float(text: str) -> float:
-    number = float(text)
-    return _JSONFloat(text) if abs(number) >= sys.float_info.max else number
 
 
 def format_history_table(records: Sequence[Mapping[str, Any]]) -> str:
