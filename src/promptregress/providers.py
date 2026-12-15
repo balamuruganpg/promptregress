@@ -9,7 +9,10 @@ import urllib.error
 import urllib.request
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Protocol, runtime_checkable
+
+from promptregress._numeric import is_finite_number
 
 _DEFAULT_BASE_URL = "https://api.openai.com/v1"
 _DEFAULT_MODEL = "gpt-4o-mini"
@@ -59,7 +62,7 @@ class Completion:
 
     text: str
     usage: TokenUsage
-    latency_ms: float | None = None
+    latency_ms: int | float | Decimal | None = None
 
 
 def usage_from_text_lengths(prompt: str, output: str) -> TokenUsage:
@@ -127,23 +130,22 @@ class MockProvider:
         name: str = "mock",
         model: str = "mock",
         vary: bool = False,
-        latency_ms: float = _DEFAULT_MOCK_LATENCY_MS,
+        latency_ms: int | float | Decimal = _DEFAULT_MOCK_LATENCY_MS,
     ) -> None:
         if not isinstance(vary, bool):
             raise TypeError("vary must be a bool")
         if not isinstance(default, str):
             raise TypeError("default must be a string")
-        if isinstance(latency_ms, bool) or not isinstance(latency_ms, (int, float)):
+        if isinstance(latency_ms, bool) or not isinstance(latency_ms, (int, float, Decimal)):
             raise TypeError("latency_ms must be a finite number >= 0")
-        recorded = float(latency_ms)
-        if not math.isfinite(recorded) or recorded < 0:
+        if not is_finite_number(latency_ms) or latency_ms < 0:
             raise ValueError("latency_ms must be a finite number >= 0")
         self.rules = [_normalize_rule(rule) for rule in (rules or [])]
         self.default = default
         self.name = name
         self.model = model
         self.vary = vary
-        self.latency_ms = recorded
+        self.latency_ms = latency_ms
         self.call_count = 0
         self._vary_counts: dict[str, int] = {}
         self._lock = threading.Lock()

@@ -43,12 +43,15 @@ def is_finite_number(value: int | float | Decimal) -> bool:
 
 
 def mean_latency_number(value: float | Fraction) -> float | Decimal:
-    """Represent a mean as a number without rounding an oversized rational."""
+    """Represent a mean that falls outside the useful binary64 range."""
     if isinstance(value, float):
         return value
     try:
         return terminating_decimal(value)
     except ValueError as exc:
+        if abs(value) < math.ulp(0.0):
+            # A repeating mean can underflow too. Preserve its magnitude in decimal.
+            return Context(prec=34).divide(Decimal(value.numerator), Decimal(value.denominator))
         raise ValueError("mean latency has no exact finite decimal representation") from exc
 
 
@@ -98,7 +101,7 @@ def interpolated_percentile(
     low_index, high_index = math.floor(rank), math.ceil(rank)
     low, high = ordered[low_index], ordered[high_index]
     weight = rank - low_index
-    if isinstance(low, float) and low == high:
+    if isinstance(low, float) and isinstance(high, float) and low == high:
         return low
     if isinstance(low, float) and not math.isfinite(low):
         if is_finite_number(high):

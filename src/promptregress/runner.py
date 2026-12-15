@@ -4,9 +4,10 @@ import math
 import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from fractions import Fraction
 
-from promptregress._numeric import exact_decimal_number
+from promptregress._numeric import exact_decimal_number, is_finite_number
 from promptregress.cache import ResponseCache
 from promptregress.models import Case, CaseResult, RunResult, Suite
 from promptregress.providers import (
@@ -225,7 +226,7 @@ def _score_output(
     case: Case,
     output: str,
     *,
-    latency_ms: float,
+    latency_ms: int | float | Decimal,
     prompt_tokens: int,
     completion_tokens: int,
     total_tokens: int,
@@ -261,7 +262,7 @@ def _score_output(
     )
 
 
-def _recorded_latency(completion: Completion, started: float) -> float:
+def _recorded_latency(completion: Completion, started: float) -> int | float | Decimal:
     """Use the provider's latency when it recorded a finite value ``>= 0``.
 
     ``None``, non-finite numbers, and negatives fall back to wall-clock ms so
@@ -271,13 +272,13 @@ def _recorded_latency(completion: Completion, started: float) -> float:
     store a negative duration.
     """
     recorded = completion.latency_ms
-    if recorded is not None:
-        try:
-            value = float(recorded)
-        except (TypeError, ValueError):
-            value = float("nan")
-        if math.isfinite(value) and value >= 0.0:
-            return value
+    if (
+        isinstance(recorded, (int, float, Decimal))
+        and not isinstance(recorded, bool)
+        and is_finite_number(recorded)
+        and recorded >= 0
+    ):
+        return recorded
     return _elapsed_ms(started)
 
 

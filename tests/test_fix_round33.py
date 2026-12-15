@@ -122,9 +122,9 @@ def test_run_json_sums_reloaded_integer_latencies_before_rounding(tmp_path: Path
     xml = render_junit_xml([reloaded])
     assert xml == render_junit_xml([run])
     suite = fromstring(xml).find("testsuite")
-    assert suite is not None and suite.get("time") == f"{sum(latencies) / 1000:.6f}"
+    assert suite is not None and suite.get("time") == f"{Decimal(sum(latencies)) / 1000:.6f}"
     assert [case.get("time") for case in suite.findall("testcase")] == [
-        f"{latency / 1000:.6f}" for latency in latencies
+        f"{Decimal(latency) / 1000:.6f}" for latency in latencies
     ]
 
 

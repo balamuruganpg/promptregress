@@ -244,19 +244,22 @@ class RunResult:
 
     @property
     def mean_latency_ms(self) -> float | Fraction:
-        """Mean case latency, retaining the exact quotient on float overflow."""
+        """Mean case latency, retaining the quotient on float overflow or underflow to zero."""
         if not self.results:
             return 0.0
         latencies = [case.latency_ms for case in self.results]
         binary_latencies = [latency for latency in latencies if not isinstance(latency, Decimal)]
         if len(binary_latencies) == len(latencies):
             try:
-                return float(mean(binary_latencies))
+                rounded = float(mean(binary_latencies))
             except OverflowError:
                 return self._exact_total_latency_ms() / len(latencies)
+            if rounded or not any(latencies):
+                return rounded
+            return self._exact_total_latency_ms() / len(latencies) or rounded
         exact = self._exact_total_latency_ms() / len(latencies)
         rounded = fraction_to_float(exact)
-        return rounded if math.isfinite(rounded) else exact
+        return rounded if math.isfinite(rounded) and (rounded or not exact) else exact
 
     @property
     def p95_latency_ms(self) -> int | float | Decimal:
@@ -281,6 +284,11 @@ class RunResult:
         """Exact p95 for budget comparisons and serialization."""
         interpolated = self._p95_latency()
         if not isinstance(interpolated, Fraction):
+            # Singleton and tied float percentiles can spell an integer differently in JSON.
+            if isinstance(interpolated, float) and interpolated.is_integer():
+                integer = int(interpolated)
+                if Decimal(str(interpolated)) != integer:
+                    return integer
             return interpolated
         rounded = fraction_to_float(interpolated)
         if rounded == interpolated and Fraction(str(rounded)) == interpolated:

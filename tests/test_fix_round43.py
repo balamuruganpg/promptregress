@@ -326,7 +326,7 @@ def test_junit_suite_preserves_overflow_after_summing_in_range_case_seconds() ->
     run = _run(10**311, 10**311)
     suite = ElementTree.fromstring(render_junit_xml([run])).find("testsuite")
     assert suite is not None
-    assert [case.attrib["time"] for case in suite.findall("testcase")] == [f"{1e308:.6f}"] * 2
+    assert [case.attrib["time"] for case in suite.findall("testcase")] == [f"{10**308}.000000"] * 2
     assert suite.attrib["time"] == f"{2 * 10**308}.000000"
 
 

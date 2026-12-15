@@ -28,11 +28,13 @@ Simplifications, stated here so the numbers are not read as more than they are:
 
 import json
 import math
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Context, Decimal
 from fractions import Fraction
 from pathlib import Path
+from statistics import mean
 
 from promptregress._numeric import binary_units, fraction_to_float, terminating_decimal
 from promptregress.conformal import (
@@ -169,7 +171,7 @@ def _mean_absolute_error(left: Sequence[float], right: Sequence[float]) -> float
     )
     average = total / len(left)
     rounded = fraction_to_float(average)
-    if math.isfinite(rounded):
+    if average <= sys.float_info.max and (rounded or not average):
         return rounded
     try:
         return terminating_decimal(average)
@@ -540,19 +542,23 @@ def mean_pairwise_absolute(panels: Sequence[Sequence[float]]) -> float:
     """
     if not panels:
         raise ValueError("mean pairwise absolute disagreement requires at least one case")
-    total = 0.0
+    total = Fraction()
     for scores in panels:
         width = len(scores)
         if width < 2:
             raise ValueError("mean pairwise absolute disagreement requires at least two judges")
-        pair_total = 0.0
-        pair_count = 0
-        for left in range(width):
-            for right in range(left + 1, width):
-                pair_total += abs(scores[left] - scores[right])
-                pair_count += 1
+        # In sorted order each score is the larger endpoint of index pairs
+        # and the smaller endpoint of width - index - 1 pairs.
+        pair_total = sum(
+            (
+                (2 * index - width + 1) * Fraction(score)
+                for index, score in enumerate(sorted(scores))
+            ),
+            Fraction(),
+        )
+        pair_count = width * (width - 1) // 2
         total += pair_total / pair_count
-    return total / len(panels)
+    return fraction_to_float(total / len(panels))
 
 
 def judge_agreement_for_run(result: RunResult, side: str) -> JudgeAgreement | None:
@@ -587,7 +593,7 @@ def judge_agreement_for_run(result: RunResult, side: str) -> JudgeAgreement | No
         tuple(1 if score >= JUDGE_PASS_THRESHOLD else 0 for score in panel) for panel in panels
     ]
     width = len(signature)
-    per_judge = tuple(sum(panel[index] for panel in panels) / len(panels) for index in range(width))
+    per_judge = tuple(mean(panel[index] for panel in panels) for index in range(width))
     return JudgeAgreement(
         side=side,
         config_name=result.config_name,

@@ -23,7 +23,7 @@ from typing import Any
 
 import yaml
 
-from promptregress._numeric import fraction_to_float, terminating_decimal
+from promptregress._numeric import exact_decimal_number, fraction_to_float, terminating_decimal
 from promptregress.loading import _StrictLoader, loads_strict_json, strip_utf8_bom_text
 from promptregress.models import CostEstimate, RunResult
 
@@ -123,13 +123,13 @@ def estimate_cost(
 
 
 def cost_delta(
-    baseline: CostEstimate, candidate: CostEstimate
+    baseline: CostEstimate, candidate: CostEstimate, *, exact_costs: bool = True
 ) -> tuple[float | Decimal | None, str | None]:
     """Candidate minus baseline, in USD.
 
     ``None`` when either side has no numeric estimate. The note joins the
     notes that are set. Both numeric and note-free returns ``(delta, None)``.
-    A delta above the float range or rounded to zero is kept as a Decimal.
+    With exact costs, keep a Decimal whenever the float's JSON spelling loses digits.
     """
     notes = [item.note for item in (baseline, candidate) if item.note]
     note = "; ".join(notes) if notes else None
@@ -139,6 +139,8 @@ def cost_delta(
     after = candidate.decimal_usd
     if before is not None and after is not None and before.is_finite() and after.is_finite():
         exact = Fraction(after) - Fraction(before)
+        if exact_costs:
+            return exact_decimal_number(exact), note
         rounded = fraction_to_float(exact)
         if abs(exact) > sys.float_info.max or (rounded == 0.0 and exact):
             return terminating_decimal(exact), note

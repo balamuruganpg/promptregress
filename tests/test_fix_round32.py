@@ -66,7 +66,7 @@ def test_cli_accepts_a_budget_equal_to_the_saved_subfloat_cost(
     assert main([*command, "5e-324"]) == 0
 
 
-def test_saved_comparison_cost_delta_rounds_once(tmp_path: Path) -> None:
+def test_saved_comparison_cost_delta_stays_exact(tmp_path: Path) -> None:
     result = compare_runs(_priced_run("baseline", 501), _priced_run("candidate", 1499), n_boot=2)
     path = tmp_path / "comparison.json"
     write_json(result, path)
@@ -74,7 +74,7 @@ def test_saved_comparison_cost_delta_rounds_once(tmp_path: Path) -> None:
         cost = json.loads(path.read_text(), parse_float=Decimal)["cost"]
         exact_delta = Fraction(cost["candidate"]["usd"]) - Fraction(cost["baseline"]["usd"])
         assert float(exact_delta) == 5e-324
-        assert cost["delta_usd"] == Decimal("5e-324")
+        assert cost["delta_usd"] == exact_delta
         write_json(load_comparison(path), path)
 
 
@@ -121,7 +121,7 @@ def test_junit_times_survive_round_trip_with_large_integer_latency(tmp_path: Pat
 
     direct = render_junit_xml([run])
     suite = fromstring(direct).find("testsuite")
-    assert suite is not None and suite.get("time") == "9007199254740.994141"
+    assert suite is not None and suite.get("time") == "9007199254740.995000"
     case = suite.find("testcase")
     assert case is not None and case.get("time") == suite.get("time")
     assert render_junit_xml([reloaded]) == direct

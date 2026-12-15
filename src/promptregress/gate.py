@@ -265,7 +265,11 @@ def _cost_reason(result: RunResult, max_cost_usd: int | float | Decimal) -> str:
         else:
             note = estimate.note or "unknown model"
             detail = f"cost is unknown ({note})"
-        return f"FAIL cost: {detail} (budget {tiny_limit or _usd(budget)})."
+        if exact_budget is None:
+            limit = _usd(budget)
+        else:
+            limit = f"${exact_budget}" if tiny_limit else _money(exact_budget)
+        return f"FAIL cost: {detail} (budget {limit})."
     usd = estimate.usd
     if isinstance(usd, Decimal):
         return _unrounded_cost_reason(

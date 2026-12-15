@@ -110,6 +110,7 @@ class VariantPoint:
     it so adjacent integers above ``2**53`` do not collapse. Text uses it when
     the stored float's rendering disagrees with that mean, and when six
     decimals would hide a difference between rows.
+    ``exact_score`` is the exact mean of the per-case scores when loaded from a run.
     ``source`` is the file the point was loaded from, used in error text.
     Hand-built points may leave it empty.
     """
@@ -120,6 +121,7 @@ class VariantPoint:
     latency_ms: float | Fraction | None = None
     source: str = ""
     exact_latency_ms: Fraction | None = None
+    exact_score: Fraction | None = None
 
 
 @dataclass(frozen=True)
@@ -209,6 +211,12 @@ def point_from_run(run: RunResult, *, source: str) -> VariantPoint:
     if run.cost is not None and run.cost.usd is not None:
         cost = run.cost.exact_usd if run.cost.exact_usd is not None else run.cost.usd
     latency = run.mean_latency_ms
+    score = run.mean_score
+    exact_score = (
+        sum((Fraction(row.score) for row in run.results), Fraction()) / len(run.results)
+        if run.results and math.isfinite(score)
+        else None
+    )
     exact_latency = (
         run._exact_total_latency_ms() / len(run.results)
         if run.results and (isinstance(latency, Fraction) or math.isfinite(latency))
@@ -217,11 +225,12 @@ def point_from_run(run: RunResult, *, source: str) -> VariantPoint:
     return _validate(
         VariantPoint(
             name=run.config_name,
-            score=run.mean_score,
+            score=score,
             cost=cost,
             latency_ms=latency,
             source=source,
             exact_latency_ms=exact_latency,
+            exact_score=exact_score,
         )
     )
 
@@ -559,14 +568,7 @@ def _validate(point: VariantPoint) -> VariantPoint:
     latency = point.latency_ms
     if latency is not None and not isinstance(latency, Fraction):
         latency = _as_finite(latency, f"{where}: mean latency")
-    return VariantPoint(
-        name=point.name,
-        score=score,
-        cost=cost,
-        latency_ms=latency,
-        source=point.source,
-        exact_latency_ms=point.exact_latency_ms,
-    )
+    return replace(point, score=score, cost=cost, latency_ms=latency)
 
 
 def _where(point: VariantPoint) -> str:
@@ -699,7 +701,7 @@ def _scaled_coordinates(
 
 def _axis_value(point: VariantPoint, axis: str) -> float | Decimal | Fraction:
     if axis == _AXIS_SCORE:
-        return point.score
+        return point.exact_score if point.exact_score is not None else point.score
     if axis == _AXIS_COST:
         if point.cost is None:
             raise ValueError(f"variant {point.name!r}: missing cost")
@@ -722,7 +724,7 @@ def _at_least_as_good(
 
 
 def _order_key(point: VariantPoint, axes: Sequence[str]) -> tuple[object, ...]:
-    parts: list[object] = [-point.score]
+    parts: list[object] = [-_axis_value(point, _AXIS_SCORE)]
     for axis in _MINIMISE:
         if axis in axes:
             parts.append(_axis_value(point, axis))

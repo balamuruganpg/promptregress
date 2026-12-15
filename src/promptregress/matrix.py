@@ -19,7 +19,12 @@ import yaml
 from promptregress.cache import ResponseCache
 from promptregress.gate import _decision_places, _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text
-from promptregress.loading import YAMLIntegerError, loads_strict_yaml, strip_utf8_bom_text
+from promptregress.loading import (
+    YAMLIntegerError,
+    _json_score_difference,
+    loads_strict_yaml,
+    strip_utf8_bom_text,
+)
 from promptregress.models import RunResult, Suite
 from promptregress.providers import Provider, provider_model_name
 from promptregress.runner import run_suite
@@ -259,9 +264,9 @@ def matrix_to_dict(result: MatrixResult) -> dict[str, Any]:
                 "template": row.template,
                 "mean_score": row.mean_score,
                 "pass_rate": row.pass_rate,
-                "diff_vs_best": row.diff_vs_best,
-                "ci_low": row.ci_low,
-                "ci_high": row.ci_high,
+                "diff_vs_best": _json_score_difference(row.diff_vs_best),
+                "ci_low": _json_score_difference(row.ci_low),
+                "ci_high": _json_score_difference(row.ci_high),
             }
             for row in result.rows
         ],
@@ -310,7 +315,7 @@ def write_matrix_json(result: MatrixResult, path: str | Path) -> None:
 
 def render_matrix_json(result: MatrixResult) -> str:
     """Return the ranking as indented JSON with a trailing newline."""
-    return json.dumps(matrix_to_dict(result), indent=2) + "\n"
+    return json.dumps(matrix_to_dict(result), indent=2, allow_nan=False) + "\n"
 
 
 def write_matrix_markdown(result: MatrixResult, path: str | Path) -> None:

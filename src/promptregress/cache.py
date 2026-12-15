@@ -97,7 +97,7 @@ class ResponseCache:
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 response = data["response"]
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError):
+            except (OSError, ValueError, KeyError, TypeError):
                 self.misses += 1
                 return None
             if not isinstance(data, dict) or not isinstance(response, str):

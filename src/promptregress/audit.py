@@ -655,17 +655,18 @@ def _decimal_order_key(value: int | _RoundedNumber) -> tuple[int, Decimal, Decim
 def _canonical_json(value: object, *, path: tuple[str | None, ...] = ()) -> str:
     """Serialize sorted JSON with a common spelling for equivalent numbers."""
     key = path[-1] if path else None
-    if (
-        key is not None
-        and key.endswith("latency_ms")
-        and isinstance(value, (int, _RoundedNumber))
-        and not isinstance(value, bool)
-    ):
-        return _canonical_decimal(value)
     if isinstance(value, (int, _RoundedNumber)) and not isinstance(value, bool):
-        if path in (("alpha",), ("pairwise", "alpha")) or (
-            key in ("ci_low", "ci_high") and path[:-1] in ((), ("pairwise",), ("slices", None))
-        ):
+        if key is not None and key.endswith("latency_ms"):
+            return _canonical_decimal(value)
+        if path in (
+            ("baseline", "cost", "usd"),
+            ("candidate", "cost", "usd"),
+            ("cost", "baseline", "usd"),
+            ("cost", "candidate", "usd"),
+            ("cost", "delta_usd"),
+            ("alpha",),
+            ("pairwise", "alpha"),
+        ) or (key in ("ci_low", "ci_high") and path[:-1] in ((), ("pairwise",), ("slices", None))):
             return _canonical_decimal(value)
     if isinstance(value, _RoundedNumber) and math.isfinite(value) and abs(value) >= 2**52:
         assert isinstance(value.exact, Decimal)

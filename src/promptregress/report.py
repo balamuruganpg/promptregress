@@ -1774,7 +1774,7 @@ def _judge_agreement_to_dict(item: JudgeAgreement) -> dict[str, Any]:
         "config_name": item.config_name,
         "n_cases": item.n_cases,
         "n_judges": item.n_judges,
-        "mean_pairwise_abs": item.mean_pairwise_abs,
+        "mean_pairwise_abs": _json_score_difference(item.mean_pairwise_abs),
         "fleiss_kappa": item.fleiss_kappa,
         "pass_threshold": item.pass_threshold,
         "per_judge_mean": [
@@ -1872,7 +1872,7 @@ def _comparison_cost_dict(comparison: Comparison, *, exact_costs: bool) -> dict[
             "delta_usd": None,
             "note": "cost was estimated for only one run",
         }
-    delta, note = cost_delta(baseline, candidate)
+    delta, note = cost_delta(baseline, candidate, exact_costs=exact_costs)
     return {
         "baseline": _cost_to_dict(baseline, exact_costs=exact_costs),
         "candidate": _cost_to_dict(candidate, exact_costs=exact_costs),

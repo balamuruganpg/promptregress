@@ -117,7 +117,7 @@ def test_repeat_sample_latency_is_summed_exactly(
     path = tmp_path / "run.json"
     path.write_text(text, encoding="utf-8")
     assert load_run_report(path).results[0].latency_ms == exact
-    assert _xml_times(run) == [Decimal(f"{float(exact / 1000):.6f}")] * 2
+    assert list(map(Fraction, _xml_times(run))) == [round(exact / 1000, 6)] * 2
 
 
 def test_pareto_compares_exact_means_of_mixed_latencies(tmp_path: Path) -> None:
