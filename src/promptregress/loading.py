@@ -398,9 +398,8 @@ class _JSONFloat(float):
         return number
 
     def case_latency_number(self) -> float | Decimal:
-        """Recover the numeric value of a report's case latency."""
-        exact = Decimal(self.source)
-        return float(self) if exact == self else exact
+        """Keep source digits exact when recomputing aggregates from case rows."""
+        return Decimal(self.source)
 
     def latency_number(self) -> float | Decimal:
         """Restore exact latency spellings that would change in binary64."""

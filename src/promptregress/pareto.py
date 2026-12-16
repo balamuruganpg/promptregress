@@ -276,17 +276,25 @@ def format_pareto(report: ParetoReport) -> str:
     disagrees with it, and adds decimals when six places would hide a
     difference between rows. Cost prints with 8, or the exact amount when
     that rendering disagrees, adding decimals until distinct costs stay
-    distinct. A missing axis prints as ``-``.
+    distinct. Values that need more than 359 fixed decimal places use
+    decimal notation that can include an exponent. A missing axis prints as ``-``.
     """
     omitted = "none" if not report.omitted else ",".join(report.omitted)
     header = ("variant", "score", "cost", "latency", "frontier", "dominated_by")
     score_places = _distinct_column_places([row.score for row in report.rows])
     cost_places = _cost_places(report.rows)
     latency_places = _latency_places(report.rows)
-    body = [_cells(row, score_places, cost_places, latency_places) for row in report.rows]
+    exact_latencies = _latency_numbers(report.rows, exact=True) if latency_places is None else {}
+    body = []
+    for row in report.rows:
+        if latency_places is None:
+            latency = str(exact_latencies[row.name]) if row.name in exact_latencies else "-"
+        else:
+            latency = _format_latency(row, latency_places)
+        body.append(_cells(row, score_places, _format_cost(row, cost_places), latency))
     widths = [len(column) for column in header]
-    for row in body:
-        for index, cell in enumerate(row):
+    for cells in body:
+        for index, cell in enumerate(cells):
             widths[index] = max(widths[index], len(cell))
 
     def fmt(row: tuple[str, ...]) -> str:
@@ -307,12 +315,16 @@ def format_pareto(report: ParetoReport) -> str:
 
 def pareto_to_dict(report: ParetoReport, *, exact_costs: bool = False) -> dict[str, object]:
     """Map the report fields in display order, optionally retaining Decimal costs."""
+    latencies = _latency_numbers(report.rows)
     return {
         "n": len(report.rows),
         "axes": list(report.axes),
         "omitted": list(report.omitted),
         "note": report.note,
-        "variants": [_variant_dict(row, exact_costs=exact_costs) for row in report.rows],
+        "variants": [
+            _variant_dict(row, latencies.get(row.name), exact_costs=exact_costs)
+            for row in report.rows
+        ],
     }
 
 
@@ -328,26 +340,26 @@ def write_pareto_json(payload: Mapping[str, object], path: str | Path) -> None:
     atomic_write_text(target, render_pareto_json(payload))
 
 
-def _variant_dict(row: ParetoRow, *, exact_costs: bool) -> dict[str, object]:
+def _variant_dict(
+    row: ParetoRow, latency: float | Decimal | None, *, exact_costs: bool
+) -> dict[str, object]:
     dominated = None if row.dominated_by is None else strip_unpaired_surrogates(row.dominated_by)
     return {
         "name": strip_unpaired_surrogates(row.name),
         "score": row.score,
         "cost": row.exact_cost if exact_costs and row.exact_cost is not None else row.cost,
-        "latency_ms": None if row.latency_ms is None else mean_latency_number(row.latency_ms),
+        "latency_ms": latency,
         "on_frontier": row.on_frontier,
         "dominated_by": dominated,
     }
 
 
-def _cells(
-    row: ParetoRow, score_places: int, cost_places: int, latency_places: int
-) -> tuple[str, str, str, str, str, str]:
+def _cells(row: ParetoRow, score_places: int, cost: str, latency: str) -> tuple[str, ...]:
     return (
         row.name.replace("\n", " "),
         _format_number(row.score, score_places),
-        _format_cost(row, cost_places),
-        _format_latency(row, latency_places),
+        cost,
+        latency,
         "yes" if row.on_frontier else "no",
         "-" if row.dominated_by is None else row.dominated_by.replace("\n", " "),
     )
@@ -359,7 +371,7 @@ def _format_number(value: float | None, digits: int) -> str:
     return f"{value:.{digits}f}"
 
 
-def _format_cost(row: ParetoRow, places: int) -> str:
+def _format_cost(row: ParetoRow, places: int | None) -> str:
     """Cost at ``places`` decimals, using the exact amount when it disagrees.
 
     JSON keeps the stored cost. Eight decimals stay when they already show
@@ -369,6 +381,8 @@ def _format_cost(row: ParetoRow, places: int) -> str:
     cost = row.cost
     if cost is None:
         return "-"
+    if places is None:
+        return str(row.exact_cost if row.exact_cost is not None else cost)
     return _exact_or_stored(f"{cost:.{places}f}", row.exact_cost, places)
 
 
@@ -402,7 +416,7 @@ def _exact_or_stored(stored: str, exact: Decimal | None, places: int) -> str:
     return stored
 
 
-def _cost_places(rows: Sequence[ParetoRow]) -> int:
+def _cost_places(rows: Sequence[ParetoRow]) -> int | None:
     return _faithful_places(
         rows,
         minimum=8,
@@ -414,7 +428,7 @@ def _cost_places(rows: Sequence[ParetoRow]) -> int:
     )
 
 
-def _latency_places(rows: Sequence[ParetoRow]) -> int:
+def _latency_places(rows: Sequence[ParetoRow]) -> int | None:
     return _faithful_places(
         rows,
         minimum=6,
@@ -422,8 +436,29 @@ def _latency_places(rows: Sequence[ParetoRow]) -> int:
         render=_format_latency,
         identity=_latency_identity,
         matches=_latency_matches,
-        distinguish_zero=False,
+        distinguish_zero=True,
     )
+
+
+def _latency_numbers(
+    rows: Sequence[ParetoRow], *, exact: bool = False
+) -> dict[str, float | Decimal]:
+    present = [row for row in rows if row.latency_ms is not None]
+    if not exact:
+        values = [
+            mean_latency_number(row.latency_ms) for row in present if row.latency_ms is not None
+        ]
+        if _column_faithful(present, [str(value) for value in values], _latency_identity):
+            return {row.name: value for row, value in zip(present, values, strict=True)}
+
+    identities = [_latency_identity(row) for row in present]
+    precision = 34
+    while True:
+        values = [mean_latency_number(value, precision=precision) for value in identities]
+        if _column_faithful(present, [str(value) for value in values], _latency_identity):
+            return {row.name: value for row, value in zip(present, values, strict=True)}
+        # Distinct repeating rationals can require more digits to remain distinct.
+        precision *= 2
 
 
 def _faithful_places(
@@ -435,7 +470,7 @@ def _faithful_places(
     identity: Callable[[ParetoRow], Fraction],
     matches: Callable[[ParetoRow, str], bool],
     distinguish_zero: bool,
-) -> int:
+) -> int | None:
     """Minimum places that keep printed values in the same order as the exact ones.
 
     The default precision is kept when it already shows that order. Past that,
@@ -455,7 +490,7 @@ def _faithful_places(
             return places
         if agreed is None:
             agreed = places
-    return minimum if agreed is None else agreed
+    return agreed
 
 
 def _column_faithful(
@@ -463,32 +498,21 @@ def _column_faithful(
     texts: Sequence[str],
     identity: Callable[[ParetoRow], Fraction],
     *,
-    distinguish_zero: bool,
+    distinguish_zero: bool = False,
 ) -> bool:
     seen: dict[Fraction, str] = {}
     for row, text in zip(rows, texts, strict=True):
         key = identity(row)
-        if distinguish_zero and _prints_as_zero(text) != (key == 0):
+        if distinguish_zero and Decimal(text).is_zero() != (key == 0):
             return False
         previous = seen.get(key)
         if previous is not None:
             if previous != text:
                 return False
             continue
-        for other, other_text in seen.items():
-            if text == other_text:
-                return False
-            left, right = Decimal(text), Decimal(other_text)
-            if (key > other) != (left > right) or (key < other) != (left < right):
-                return False
         seen[key] = text
-    return True
-
-
-def _prints_as_zero(text: str) -> bool:
-    body = text[1:] if text.startswith("-") else text
-    whole, dot, frac = body.partition(".")
-    return dot == "." and whole in {"0", ""} and frac != "" and set(frac) <= {"0"}
+    ordered = [Decimal(seen[key]) for key in sorted(seen)]
+    return all(left < right for left, right in zip(ordered, ordered[1:]))
 
 
 def _has_cost(row: ParetoRow) -> bool:
@@ -505,7 +529,7 @@ def _cost_identity(row: ParetoRow) -> Fraction:
         return Fraction(exact)
     cost = row.cost
     assert cost is not None
-    return Fraction(cost)
+    return Fraction(str(cost))
 
 
 def _latency_identity(row: ParetoRow) -> Fraction:

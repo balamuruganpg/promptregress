@@ -620,8 +620,9 @@ _HTML_JS = """
   }
 
   function compare(left, right) {
-    var av = raw(left, sortKey);
-    var bv = raw(right, sortKey);
+    var attribute = sortKey === "latency" ? "latency-rank" : sortKey;
+    var av = raw(left, attribute);
+    var bv = raw(right, attribute);
     var primary = 0;
     if (sortKey === "case-id") {
       if (av < bv) {
@@ -1051,6 +1052,8 @@ def _html_case_section(comparison: Comparison) -> list[str]:
     colspan = len(_CASE_SORT_COLUMNS) + len(_CASE_PLAIN_COLUMNS)
     drifts = _drift_by_case(comparison)
     latencies = {item.case_id: item.latency_ms for item in comparison.candidate.results}
+    ordered_latencies = sorted({value for value in latencies.values() if _is_finite_number(value)})
+    latency_ranks = {value: rank for rank, value in enumerate(ordered_latencies)}
     inputs = _inputs_by_case(comparison)
     lines = [
         '    <section id="case-results">',
@@ -1062,12 +1065,14 @@ def _html_case_section(comparison: Comparison) -> list[str]:
     ]
     for index, row in enumerate(comparison.per_case):
         drift = drifts[row.case_id] if row.case_id in drifts else None
+        latency = latencies.get(row.case_id)
         lines.extend(
             _html_case_group(
                 row,
                 index=index,
                 drift=drift,
-                latency=latencies.get(row.case_id),
+                latency=latency,
+                latency_rank=None if latency is None else latency_ranks.get(latency),
                 case_input=inputs.get(row.case_id, ""),
                 colspan=colspan,
             )
@@ -1131,6 +1136,7 @@ def _html_case_group(
     index: int,
     drift: float | None,
     latency: float | Decimal | None,
+    latency_rank: int | None,
     case_input: str,
     colspan: int,
 ) -> list[str]:
@@ -1154,6 +1160,7 @@ def _html_case_group(
         f'data-delta="{row.diff!r}" '
         f'data-drift="{drift_sort}" '
         f'data-latency="{latency_text}" '
+        f'data-latency-rank="{"" if latency_rank is None else latency_rank}" '
         f'data-outcome="{_html(row.outcome)}" '
         f'data-failure="{failure}" '
         f'data-tags="{tags_attr}" '
@@ -1828,9 +1835,11 @@ def _write_text(path: str | Path, text: str) -> None:
 def _fmt_usd(value: Decimal | float | None) -> str:
     if value is None:
         return "unknown"
-    if isinstance(value, Decimal) and value and float(value) == 0.0:
-        return f"{value:.8g}"
-    return f"{value:.8f}"
+    exact = Decimal(str(value))
+    text = f"{exact:.8f}"
+    if not exact.is_finite() or Decimal(text) == exact:
+        return text
+    return str(exact)
 
 
 def _multi_sample(result: RunResult) -> bool:

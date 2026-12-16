@@ -36,6 +36,7 @@ import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from typing import Any, cast, overload
 
 from promptregress.models import AssertionSpec, Case
@@ -789,32 +790,6 @@ def _record_judge_failure(
         ctx.details.append(detail)
 
 
-def _coerce_finite(value: Any) -> float | None:
-    if isinstance(value, bool) or value is None:
-        return None
-    if isinstance(value, (int, float)):
-        try:
-            number = float(value)
-        except OverflowError:
-            return None
-    elif isinstance(value, str):
-        try:
-            number = float(value.strip())
-        except (ValueError, OverflowError):
-            return None
-    else:
-        return None
-    if not math.isfinite(number):
-        return None
-    return number
-
-
-def _unit_interval(number: float) -> float | None:
-    if 0.0 <= number <= 1.0:
-        return number
-    return None
-
-
 def _strip_fences(text: str) -> str:
     stripped = text.strip()
     if not stripped.startswith("```"):
@@ -829,16 +804,20 @@ def _strip_fences(text: str) -> str:
 def _score_field(payload: dict[Any, Any]) -> tuple[bool, float | None]:
     for key, value in payload.items():
         if isinstance(key, str) and key.casefold() == "score":
-            number = _coerce_finite(value)
-            if number is None:
-                return True, None
-            return True, _unit_interval(number)
+            if isinstance(value, str):
+                try:
+                    return True, _bare_unit_score(value.strip())
+                except ValueError:
+                    return True, None
+            if type(value) is int and 0 <= value <= 1:
+                return True, float(value)
+            return True, None
     return False, None
 
 
 def _json_score(text: str) -> tuple[bool, float | None]:
     """Return ``(found_score_field, score_in_unit_interval_or_none)``."""
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(parse_float=str)
     index = 0
     length = len(text)
     while index < length:
@@ -870,8 +849,7 @@ def _parse_judge_score(text: str) -> float:
     text); a ``Score:`` label. The first JSON ``score`` field wins and is
     not replaced by a later label. Values outside ``[0, 1]`` are rejected.
     A label number glued to ``/`` or ``%`` (``Score: 1/5``, ``Score: 0.5%``)
-    is not a bare score. An integer that does not fit in float is not a
-    finite score in ``[0, 1]``.
+    is not a bare score.
     """
     stripped = _strip_fences(text.strip())
     if _PLAIN_NUMBER.fullmatch(stripped):
@@ -893,14 +871,18 @@ def _parse_judge_score(text: str) -> float:
 
 
 def _bare_unit_score(token: str) -> float:
-    """``token`` as a finite float in ``[0, 1]``, or ``ValueError``."""
+    """Validate the original digits against the unit interval, then round."""
     try:
-        number = float(token)
-    except OverflowError as exc:
+        number = Decimal(token)
+    except InvalidOperation as exc:
+        # An exponent outside Decimal's range can still spell zero or a tiny positive score.
+        rounded = float(token)
+        if rounded == 0.0 and Decimal(token.lower().partition("e")[0]) >= 0:
+            return rounded
         raise ValueError(f"score {token[:24]} is outside [0, 1]") from exc
-    if not math.isfinite(number) or _unit_interval(number) is None:
+    if not number.is_finite() or not 0 <= number <= 1:
         raise ValueError(f"score {token} is outside [0, 1]")
-    return number
+    return float(token)
 
 
 def _judge_prompt(case: Case, output: str, rubric: str) -> str:

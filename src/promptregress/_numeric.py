@@ -1,7 +1,6 @@
 """Numerical helpers shared by the run and comparison statistics."""
 
 import math
-import sys
 from collections.abc import Sequence
 from decimal import Context, Decimal, Inexact
 from fractions import Fraction
@@ -43,16 +42,17 @@ def is_finite_number(value: int | float | Decimal) -> bool:
     return math.isfinite(value)
 
 
-def mean_latency_number(value: float | Fraction) -> float | Decimal:
+def mean_latency_number(value: float | Fraction, *, precision: int = 34) -> float | Decimal:
     """Keep exact means when they terminate, rounding repeating means once."""
     if isinstance(value, float):
         return value
     try:
         return exact_decimal_number(value)
     except ValueError:
-        if math.ulp(0.0) <= abs(value) <= sys.float_info.max:
-            return fraction_to_float(value)
-        return Context(prec=34).divide(Decimal(value.numerator), Decimal(value.denominator))
+        numerator = Decimal(value.numerator)
+        # Retain differences as small as one unit in the numerator.
+        context = Context(prec=max(precision, numerator.adjusted() + 3))
+        return context.divide(numerator, Decimal(value.denominator))
 
 
 def binary_units(values: Sequence[float | Fraction]) -> tuple[list[int], int]:

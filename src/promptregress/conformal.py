@@ -178,7 +178,7 @@ def format_conformal(result: ConformalResult) -> list[str]:
     """Human lines for a conformal block (no trailing blank)."""
     return [
         "conformal",
-        f"alpha={result.alpha:.6f}",
+        f"alpha={_fmt_precise(result.alpha)}",
         f"n={result.n}",
         f"threshold={_fmt_threshold(result.threshold)}",
         f"guaranteed_bound={result.guaranteed_bound:.6f}",

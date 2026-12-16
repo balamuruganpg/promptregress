@@ -226,11 +226,11 @@ def calibrate(
     if not judge:
         raise ValueError("calibrate requires at least one pair of scores")
     cut = _threshold(threshold)
-    # Decimal labels use the same decimal cut shown in the report.
+    # Exact labels use the same decimal cut shown in the report.
     decimal_cut = Decimal(str(cut))
     judge_bin = [1 if score >= cut else 0 for score in judge]
     human_bin = [
-        int(score >= (decimal_cut if isinstance(score, Decimal) else cut)) for score in human
+        int(score >= (decimal_cut if isinstance(score, (int, Decimal)) else cut)) for score in human
     ]
     both_pass, judge_only, human_only, both_fail = _confusion(judge_bin, human_bin)
     kappa, agreement = _kappa_from_counts(both_pass, judge_only, human_only, both_fail)
@@ -463,6 +463,8 @@ def format_calibration(report: CalibrationReport) -> str:
     places = 6
     for human, judge in zip(report.human_scores, report.judge_scores, strict=True):
         places = max(places, _decision_places(judge, report.threshold))
+        if report.conformal is not None:
+            places = max(places, _decision_places(judge, report.conformal.threshold))
         if isinstance(human, (int, float)):
             places = max(places, _decision_places(human, report.threshold))
     lines = [
