@@ -6,6 +6,19 @@ from decimal import Context, Decimal, Inexact
 from fractions import Fraction
 
 
+def decimal_from_json_number(token: str) -> Decimal:
+    """Read a JSON number without imposing Decimal's exponent limit on zero."""
+    significand, exponent, _ = token.lower().partition("e")
+    if exponent and not significand.strip("-0."):
+        return Decimal("-0" if significand.startswith("-") else "0")
+    return Decimal(token)
+
+
+def decimal_spelling(value: int | float | Decimal) -> Decimal:
+    """Use the decimal spelling a JSON report would publish."""
+    return Decimal(str(value)) if isinstance(value, float) else Decimal(value)
+
+
 def fraction_to_float(value: Fraction) -> float:
     """Round once to a float, returning signed infinity for overflow."""
     try:

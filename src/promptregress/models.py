@@ -149,6 +149,7 @@ class CaseResult:
     case_input: str = ""
     source_line: int | None = None
     input_length: int | None = None
+    _exact_score: Fraction | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -230,41 +231,21 @@ class RunResult:
     def _exact_total_latency_ms(self) -> Fraction:
         return sum((Fraction(result.latency_ms) for result in self.results), Fraction())
 
-    def _has_exact_latency_totals(self) -> bool:
-        latencies = [case.latency_ms for case in self.results]
-        return all(isinstance(value, int) or value == 0 for value in latencies) or any(
-            isinstance(value, Decimal) or (isinstance(value, int) and abs(value) > 2**53)
-            for value in latencies
-        )
-
     def _total_latency_number(self) -> float | Decimal:
-        if self._has_exact_latency_totals():
+        if all(is_finite_number(case.latency_ms) for case in self.results):
             return exact_decimal_number(self._exact_total_latency_ms())
-        rounded = self.total_latency_ms
-        if abs(rounded) >= sys.float_info.max and all(
-            is_finite_number(case.latency_ms) for case in self.results
-        ):
-            exact = self._exact_total_latency_ms()
-            if abs(exact) > sys.float_info.max:
-                return terminating_decimal(exact)
-        return rounded
+        return self.total_latency_ms
 
     @property
     def mean_latency_ms(self) -> float | Fraction:
         """Mean case latency, retaining an exact quotient when needed for reporting."""
         if not self.results:
             return 0.0
-        if not self._has_exact_latency_totals():
-            latencies = [
-                case.latency_ms for case in self.results if not isinstance(case.latency_ms, Decimal)
-            ]
-            try:
-                rounded = float(mean(latencies))
-            except OverflowError:
-                pass
-            else:
-                if rounded or not any(latencies):
-                    return rounded
+        nonfinite = [
+            float(case.latency_ms) for case in self.results if not is_finite_number(case.latency_ms)
+        ]
+        if nonfinite:
+            return sum(nonfinite)
         exact = self._exact_total_latency_ms() / len(self.results)
         rounded = fraction_to_float(exact)
         if rounded == exact and Fraction(str(rounded)) == exact:

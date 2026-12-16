@@ -466,10 +466,12 @@ def _fmt_at(value: float | Decimal, places: int) -> str:
     return f"{value:.{places}f}"
 
 
-def _fmt_precise(value: float) -> str:
+def _fmt_precise(value: float | Decimal) -> str:
     """Keep the usual six places when they recover the standalone value."""
-    text = _fmt(value)
-    return text if float(text) == value else repr(value)
+    text = _fmt_at(value, 6)
+    if isinstance(value, float):
+        return text if float(text) == value else repr(value)
+    return text if Decimal(text) == value else str(value)
 
 
 def _fmt_vs_zero(value: float) -> str:

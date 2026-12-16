@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from promptregress._numeric import mean_latency_number
+from promptregress._numeric import fraction_to_float, mean_latency_number
 from promptregress.calibration import JUDGE_AGREEMENT_DEFINITION
 from promptregress.cluster import FailureCluster
 from promptregress.drift import DRIFT_DEFINITION
@@ -18,6 +18,7 @@ from promptregress.gate import (
     _column_places,
     _fmt_at,
     _fmt_pair,
+    _fmt_precise,
     _fmt_vs_zero,
     _is_finite_number,
     evaluate_gate,
@@ -724,22 +725,25 @@ def comparison_to_dict(
     *,
     failure_clusters: Sequence[FailureCluster] | None = None,
     embedder: str | None = None,
-    exact_costs: bool = False,
+    exact_costs: bool | None = None,
 ) -> dict[str, Any]:
     """JSON-ready mapping of a comparison and its gate verdict.
 
     ``failure_clustering`` is added only when ``failure_clusters`` is not
     ``None``. An empty list records that clustering ran and found no
     score regressions.
-    With ``exact_costs``, unrounded amounts can be Decimal values.
+    Costs default to unrounded amounts, which can be Decimal values.
+    Explicit ``exact_costs=True`` also requests exact run latencies.
     """
+    preserve_costs = exact_costs is not False
+    preserve_latencies = exact_costs is True
     payload = {
         "suite_name": comparison.baseline.suite_name,
         "baseline": run_to_dict(
-            comparison.baseline, exact_costs=exact_costs, exact_latency=exact_costs
+            comparison.baseline, exact_costs=preserve_costs, exact_latency=preserve_latencies
         ),
         "candidate": run_to_dict(
-            comparison.candidate, exact_costs=exact_costs, exact_latency=exact_costs
+            comparison.candidate, exact_costs=preserve_costs, exact_latency=preserve_latencies
         ),
         "mean_diff": _json_score_difference(comparison.mean_diff),
         "ci_low": _json_score_difference(comparison.ci_low),
@@ -776,7 +780,7 @@ def comparison_to_dict(
         ]
     if comparison.drift is not None:
         payload["drift"] = _drift_to_dict(comparison.drift)
-    cost_payload = _comparison_cost_dict(comparison, exact_costs=exact_costs)
+    cost_payload = _comparison_cost_dict(comparison, exact_costs=preserve_costs)
     if cost_payload is not None:
         payload["cost"] = cost_payload
     if failure_clusters is not None:
@@ -804,7 +808,7 @@ def run_to_dict(
         "mean_score": result.mean_score,
         "pass_rate": result.pass_rate,
         "total_latency_ms": total_latency,
-        "mean_latency_ms": mean_latency_number(result.mean_latency_ms),
+        "mean_latency_ms": _run_mean_latency(result, exact_latency=exact_latency),
         "p95_latency_ms": _json_latency_number(result._p95_latency_number())
         if exact_latency
         else result.p95_latency_ms,
@@ -820,6 +824,21 @@ def run_to_dict(
     if result.cost is not None:
         payload["cost"] = _cost_to_dict(result.cost, exact_costs=exact_costs)
     return payload
+
+
+def _run_mean_latency(result: RunResult, *, exact_latency: bool) -> float | Decimal:
+    value = result.mean_latency_ms
+    # Plain dictionaries have historically kept float-backed latencies JSON-serializable.
+    if not exact_latency and not isinstance(value, float):
+        latencies = [case.latency_ms for case in result.results]
+        if any(isinstance(latency, float) and latency for latency in latencies) and not any(
+            isinstance(latency, Decimal) or (isinstance(latency, int) and abs(latency) > 2**53)
+            for latency in latencies
+        ):
+            rounded = fraction_to_float(value)
+            if rounded and math.isfinite(rounded):
+                return rounded
+    return mean_latency_number(value)
 
 
 def _pooled_config_names(reports: Sequence[Sequence[str]]) -> list[list[str]]:
@@ -851,7 +870,7 @@ def _mean_scores(comparison: Comparison) -> tuple[str, str]:
 def _run_table_row(result: RunResult, mean_score: str) -> str:
     return (
         f"| {_cell(result.config_name)} | {mean_score} | "
-        f"{result.pass_rate:.6f} | {result._total_latency_number():.6f} |"
+        f"{result.pass_rate:.6f} | {_fmt_precise(result._total_latency_number())} |"
     )
 
 
@@ -1493,15 +1512,15 @@ def _html_run_row(result: RunResult, mean_score: str) -> str:
         f"<td>{_html(result.config_name)}</td>"
         f'<td class="num">{mean_score}</td>'
         f'<td class="num">{_num(result.pass_rate)}</td>'
-        f'<td class="num">{_num(result._total_latency_number())}</td>'
+        f'<td class="num">{_fmt_precise(result._total_latency_number())}</td>'
         "</tr>"
     )
 
 
 def _text_usage(result: RunResult, label: str) -> list[str]:
     return [
-        f"{label}_mean_latency_ms={mean_latency_number(result.mean_latency_ms):.6f}",
-        f"{label}_p95_latency_ms={_fmt_at(result._p95_latency_number(), 6)}",
+        f"{label}_mean_latency_ms={_fmt_precise(mean_latency_number(result.mean_latency_ms))}",
+        f"{label}_p95_latency_ms={_fmt_precise(result._p95_latency_number())}",
         f"{label}_total_tokens={result.total_tokens}",
         f"{label}_cached_cases={result.n_cached}",
     ]
@@ -1562,9 +1581,11 @@ def _markdown_usage(comparison: Comparison) -> list[str]:
 
 
 def _usage_row(result: RunResult) -> str:
+    mean_latency = _fmt_precise(mean_latency_number(result.mean_latency_ms))
+    p95_latency = _fmt_precise(result._p95_latency_number())
     return (
-        f"| {_cell(result.config_name)} | {mean_latency_number(result.mean_latency_ms):.6f} | "
-        f"{_fmt_at(result._p95_latency_number(), 6)} | {result.total_tokens} | {result.n_cached} |"
+        f"| {_cell(result.config_name)} | {mean_latency} | {p95_latency} | "
+        f"{result.total_tokens} | {result.n_cached} |"
     )
 
 
@@ -1662,8 +1683,8 @@ def _html_usage_row(result: RunResult) -> str:
     return (
         "<tr>"
         f"<td>{_html(result.config_name)}</td>"
-        f'<td class="num">{_num(mean_latency_number(result.mean_latency_ms))}</td>'
-        f'<td class="num">{_fmt_at(result._p95_latency_number(), 6)}</td>'
+        f'<td class="num">{_fmt_precise(mean_latency_number(result.mean_latency_ms))}</td>'
+        f'<td class="num">{_fmt_precise(result._p95_latency_number())}</td>'
         f'<td class="num">{result.total_tokens}</td>'
         f'<td class="num">{result.n_cached}</td>'
         "</tr>"

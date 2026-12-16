@@ -41,6 +41,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from promptregress._numeric import decimal_from_json_number
 from promptregress.gate import _column_places, _fmt_at
 from promptregress.loading import _JSONFloat as _ReportFloat
 from promptregress.loading import loads_strict_json, strip_utf8_bom_text
@@ -658,7 +659,7 @@ def _parse_cost(raw: object, label: str) -> CostEstimate | None:
     if usd_raw is not None:
         try:
             if isinstance(usd_raw, _ReportFloat):
-                exact_usd = Decimal(usd_raw.source)
+                exact_usd = decimal_from_json_number(usd_raw.source)
             elif isinstance(usd_raw, (int, Decimal)) and not isinstance(usd_raw, bool):
                 exact_usd = Decimal(usd_raw)
         except InvalidOperation as exc:

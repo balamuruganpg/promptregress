@@ -17,7 +17,13 @@ from promptregress.providers import (
     TokenUsage,
     provider_model_name,
 )
-from promptregress.scorers import ScoringContext, ensemble_judge_scores, score_case
+from promptregress.scorers import (
+    GRADED_MEAN_FLOOR,
+    ScoringContext,
+    _score_at_pass_floor,
+    ensemble_judge_scores,
+    score_case,
+)
 
 
 def format_prompt(template: str, case: Case) -> str:
@@ -259,6 +265,7 @@ def _score_output(
         case_input=case.input,
         source_line=case.source_line,
         input_length=len(case.input),
+        _exact_score=scored._exact_score,
     )
 
 
@@ -301,6 +308,20 @@ def _aggregate_samples(samples: Sequence[CaseResult]) -> CaseResult:
     count = len(samples)
     scores = [sample.score for sample in samples]
     mean = sum(scores) / count
+    if any(sample._exact_score is not None for sample in samples):
+        exact_mean = (
+            sum(
+                (
+                    sample._exact_score
+                    if sample._exact_score is not None
+                    else Fraction(str(sample.score))
+                    for sample in samples
+                ),
+                Fraction(),
+            )
+            / count
+        )
+        mean = _score_at_pass_floor(exact_mean)
     errors = [
         f"sample {index}: {sample.error}" for index, sample in enumerate(samples) if sample.error
     ]
@@ -310,7 +331,7 @@ def _aggregate_samples(samples: Sequence[CaseResult]) -> CaseResult:
         output=first.output,
         scores=_mean_scores(samples),
         score=mean,
-        passed=mean >= 0.5,
+        passed=mean >= GRADED_MEAN_FLOOR,
         latency_ms=_sum_sample_latencies(samples),
         error="; ".join(errors) if errors else None,
         tags=list(first.tags),

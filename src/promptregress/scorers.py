@@ -37,8 +37,10 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from typing import Any, cast, overload
 
+from promptregress._numeric import decimal_from_json_number, decimal_spelling, is_finite_number
 from promptregress.models import AssertionSpec, Case
 from promptregress.providers import (
     EchoProvider,
@@ -48,7 +50,8 @@ from promptregress.providers import (
     provider_model_name,
 )
 
-Scorer = Callable[[str, Case, AssertionSpec], float]
+_Score = float | Decimal | Fraction
+Scorer = Callable[[str, Case, AssertionSpec], _Score]
 
 SCORERS: dict[str, Scorer] = {}
 EXACT_KINDS: set[str] = set()
@@ -109,6 +112,7 @@ class ScoreOutcome(tuple[dict[str, float], float, bool]):
 
     notes: tuple[str, ...]
     details: tuple[dict[str, Any], ...]
+    _exact_score: Fraction | None
 
     def __new__(
         cls,
@@ -117,10 +121,12 @@ class ScoreOutcome(tuple[dict[str, float], float, bool]):
         passed: bool,
         notes: tuple[str, ...] = (),
         details: tuple[dict[str, Any], ...] = (),
+        exact_score: Fraction | None = None,
     ) -> "ScoreOutcome":
         outcome = tuple.__new__(cls, (scores, score, passed))
         outcome.notes = notes
         outcome.details = details
+        outcome._exact_score = exact_score
         return outcome
 
     def __repr__(self) -> str:
@@ -216,18 +222,20 @@ def score_case(
     detail_start = len(ctx.details)
     token = _SCORING_CONTEXT.set(ctx)
     try:
+        exact_score = None
         if not case.assertions:
             scores: dict[str, float] = {}
             weighted = 0.0
             passed = False
         else:
-            scores, weighted, passed = _score_assertions(case, output, weights)
+            scores, weighted, passed, exact_score = _score_assertions(case, output, weights)
         return ScoreOutcome(
             scores,
             weighted,
             passed,
             notes=tuple(ctx.notes[note_start:]),
             details=tuple(ctx.details[detail_start:]),
+            exact_score=exact_score,
         )
     finally:
         _SCORING_CONTEXT.reset(token)
@@ -237,9 +245,9 @@ def _score_assertions(
     case: Case,
     output: str,
     weights: Mapping[str, float] | None = None,
-) -> tuple[dict[str, float], float, bool]:
-    parts: list[tuple[str, float, float]] = []
-    buckets: dict[str, list[float]] = {}
+) -> tuple[dict[str, float], float, bool, Fraction | None]:
+    parts: list[tuple[str, _Score, float]] = []
+    buckets: dict[str, list[_Score]] = {}
     for assertion in case.assertions:
         value = _score_one(case, output, assertion)
         # Suite weights scale a kind. Equal scales cancel, so the historical
@@ -247,19 +255,46 @@ def _score_assertions(
         effective = assertion.weight * _scorer_weight(assertion.kind, weights)
         parts.append((assertion.kind, value, effective))
         buckets.setdefault(assertion.kind, []).append(value)
-    scores = {kind: sum(values) / len(values) for kind, values in buckets.items()}
+    scores = {kind: _score_at_pass_floor(_mean_score(values)) for kind, values in buckets.items()}
+    exact_score = None
     weight_sum = sum(weight for _, _, weight in parts)
     if weight_sum <= 0:
         weighted = 0.0
+    elif math.isfinite(weight_sum) and any(not isinstance(value, float) for _, value, _ in parts):
+        numerator = sum(
+            (_score_fraction(value) * Fraction(str(weight)) for _, value, weight in parts),
+            Fraction(),
+        )
+        denominator = sum((Fraction(str(weight)) for _, _, weight in parts), Fraction())
+        exact_score = numerator / denominator
+        weighted = _score_at_pass_floor(exact_score)
     else:
-        weighted = sum(value * weight for _, value, weight in parts) / weight_sum
+        weighted = sum(float(value) * weight for _, value, weight in parts) / weight_sum
     exact_ok = all(value >= EXACT_PASS_FLOOR for kind, value, _ in parts if kind in EXACT_KINDS)
     graded_present = any(kind not in EXACT_KINDS for kind, _, _ in parts)
     if graded_present:
         passed = exact_ok and weighted >= GRADED_MEAN_FLOOR
     else:
         passed = exact_ok
-    return scores, weighted, passed
+    return scores, weighted, passed, exact_score
+
+
+def _score_fraction(value: _Score) -> Fraction:
+    return Fraction(str(value)) if isinstance(value, float) else Fraction(value)
+
+
+def _mean_score(values: Sequence[_Score]) -> float | Fraction:
+    if any(not isinstance(value, float) for value in values):
+        return sum((_score_fraction(value) for value in values), Fraction()) / len(values)
+    return sum(float(value) for value in values) / len(values)
+
+
+def _score_at_pass_floor(value: _Score) -> float:
+    """Round for float consumers while keeping a below-floor score below it."""
+    rounded = float(value)
+    if rounded == GRADED_MEAN_FLOOR and value < GRADED_MEAN_FLOOR:
+        return math.nextafter(rounded, 0.0)
+    return rounded
 
 
 def _scorer_weight(kind: str, weights: Mapping[str, float] | None) -> float:
@@ -278,7 +313,7 @@ def _scorer_weight(kind: str, weights: Mapping[str, float] | None) -> float:
     return weight
 
 
-def _score_one(case: Case, output: str, assertion: AssertionSpec) -> float:
+def _score_one(case: Case, output: str, assertion: AssertionSpec) -> _Score:
     kind = assertion.kind
     scorer = SCORERS.get(kind)
     if scorer is None:
@@ -297,6 +332,8 @@ def _score_one(case: Case, output: str, assertion: AssertionSpec) -> float:
         raise ScoreError(f"Scorer {kind!r} returned a non-numeric score") from exc
     if not math.isfinite(value):
         raise ScoreError(f"Scorer {kind!r} returned a non-finite score")
+    if scorer is llm_judge and isinstance(raw, (Decimal, Fraction)):
+        return raw
     return min(1.0, max(0.0, value))
 
 
@@ -377,7 +414,7 @@ def regex(output: str, case: Case, assertion: AssertionSpec) -> float:
     return 1.0 if pattern.search(output) is not None else 0.0
 
 
-def _loads_rfc8259(text: str) -> Any:
+def _loads_rfc8259(text: str, *, exact_numbers: bool = False) -> Any:
     """Parse JSON, rejecting ``NaN`` / ``Infinity`` (not valid per RFC 8259).
 
     CPython's ``json.loads`` accepts those tokens by default. Scorers that
@@ -391,10 +428,14 @@ def _loads_rfc8259(text: str) -> Any:
         raise json.JSONDecodeError(f"{token} is not valid JSON", text, 0)
 
     try:
-        return json.loads(text, parse_constant=reject_nonfinite)
+        return json.loads(
+            text,
+            parse_constant=reject_nonfinite,
+            parse_float=decimal_from_json_number if exact_numbers else float,
+        )
     except json.JSONDecodeError:
         raise
-    except ValueError as exc:
+    except (ValueError, InvalidOperation) as exc:
         raise json.JSONDecodeError(str(exc), text, 0) from exc
 
 
@@ -433,7 +474,7 @@ def json_schema(output: str, case: Case, assertion: AssertionSpec) -> float:
     if not isinstance(assertion.value, dict):
         raise ScoreError("json_schema assertion value must be a schema object")
     try:
-        instance = _loads_rfc8259(output.strip())
+        instance = _loads_rfc8259(output.strip(), exact_numbers=True)
     except json.JSONDecodeError:
         return 0.0
     return 1.0 if _schema_ok(instance, assertion.value) else 0.0
@@ -447,13 +488,11 @@ def _is_type(value: Any, type_name: str) -> bool:
     if type_name == "string":
         return isinstance(value, str)
     if type_name == "number":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return False
-        # Every Python int is finite. ``math.isfinite`` converts through
-        # float and raises OverflowError once the integer no longer fits.
-        if isinstance(value, int):
-            return True
-        return math.isfinite(value)
+        return (
+            not isinstance(value, bool)
+            and isinstance(value, (int, float, Decimal))
+            and is_finite_number(value)
+        )
     if type_name == "integer":
         return isinstance(value, int) and not isinstance(value, bool)
     if type_name == "boolean":
@@ -475,8 +514,10 @@ def _json_equal(left: Any, right: Any) -> bool:
     """JSON equality. Booleans are not numbers; ``1`` and ``1.0`` are equal."""
     if isinstance(left, bool) or isinstance(right, bool):
         return isinstance(left, bool) and isinstance(right, bool) and left == right
-    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
-        return left == right
+    if isinstance(left, (int, float, Decimal)) and isinstance(right, (int, float, Decimal)):
+        if not is_finite_number(left) or not is_finite_number(right):
+            return False
+        return decimal_spelling(left) == decimal_spelling(right)
     if isinstance(left, str) or isinstance(right, str):
         return isinstance(left, str) and isinstance(right, str) and left == right
     if left is None or right is None:
@@ -801,7 +842,7 @@ def _strip_fences(text: str) -> str:
     return "\n".join(body).strip()
 
 
-def _score_field(payload: dict[Any, Any]) -> tuple[bool, float | None]:
+def _score_field(payload: dict[Any, Any]) -> tuple[bool, float | Decimal | None]:
     for key, value in payload.items():
         if isinstance(key, str) and key.casefold() == "score":
             if isinstance(value, str):
@@ -815,7 +856,7 @@ def _score_field(payload: dict[Any, Any]) -> tuple[bool, float | None]:
     return False, None
 
 
-def _json_score(text: str) -> tuple[bool, float | None]:
+def _json_score(text: str) -> tuple[bool, float | Decimal | None]:
     """Return ``(found_score_field, score_in_unit_interval_or_none)``."""
     decoder = json.JSONDecoder(parse_float=str)
     index = 0
@@ -841,7 +882,7 @@ def _json_score(text: str) -> tuple[bool, float | None]:
     return False, None
 
 
-def _parse_judge_score(text: str) -> float:
+def _parse_judge_score(text: str) -> float | Decimal:
     """Parse a score in ``[0, 1]`` from judge text.
 
     Accepted forms, in order: the whole reply is a number; a JSON object
@@ -870,8 +911,8 @@ def _parse_judge_score(text: str) -> float:
     raise ValueError(f"could not parse a 0-1 score from judge output: {excerpt!r}")
 
 
-def _bare_unit_score(token: str) -> float:
-    """Validate the original digits against the unit interval, then round."""
+def _bare_unit_score(token: str) -> float | Decimal:
+    """Keep the original digits for scores within float's nonzero range."""
     try:
         number = Decimal(token)
     except InvalidOperation as exc:
@@ -882,7 +923,8 @@ def _bare_unit_score(token: str) -> float:
         raise ValueError(f"score {token[:24]} is outside [0, 1]") from exc
     if not number.is_finite() or not 0 <= number <= 1:
         raise ValueError(f"score {token} is outside [0, 1]")
-    return float(token)
+    rounded = float(number)
+    return rounded if rounded == 0.0 or decimal_spelling(rounded) == number else number
 
 
 def _judge_prompt(case: Case, output: str, rubric: str) -> str:
@@ -914,7 +956,7 @@ def _judge_provider() -> Provider:
 
 
 @register_scorer("llm_judge")
-def llm_judge(output: str, case: Case, assertion: AssertionSpec) -> float:
+def llm_judge(output: str, case: Case, assertion: AssertionSpec) -> _Score:
     """Ask one judge, or the mean of an ensemble, for a score in ``[0, 1]``.
 
     Without ``params.judges``, ``params.rubric`` is the grading instructions
@@ -947,7 +989,7 @@ def llm_judge(output: str, case: Case, assertion: AssertionSpec) -> float:
     return _llm_judge_single(output, case, assertion)
 
 
-def _llm_judge_single(output: str, case: Case, assertion: AssertionSpec) -> float:
+def _llm_judge_single(output: str, case: Case, assertion: AssertionSpec) -> float | Decimal:
     """Score with the context judge. Failure records match the historical shape."""
     raw: str | None = None
     try:
@@ -972,7 +1014,7 @@ def _llm_judge_single(output: str, case: Case, assertion: AssertionSpec) -> floa
         return 0.0
 
 
-def _llm_judge_ensemble(output: str, case: Case, assertion: AssertionSpec) -> float:
+def _llm_judge_ensemble(output: str, case: Case, assertion: AssertionSpec) -> float | Fraction:
     """Mean of ``params.judges``. A malformed list scores 0 and calls nobody."""
     try:
         specs = _parse_judge_list(assertion)
@@ -980,7 +1022,7 @@ def _llm_judge_ensemble(output: str, case: Case, assertion: AssertionSpec) -> fl
         _record_judge_failure(case, exc.message, None)
         return 0.0
     rows: list[dict[str, Any]] = []
-    scores: list[float] = []
+    scores: list[float | Decimal] = []
     for index, spec in enumerate(specs):
         score, error, raw = _score_configured_judge(case, output, spec)
         rows.append(
@@ -989,15 +1031,15 @@ def _llm_judge_ensemble(output: str, case: Case, assertion: AssertionSpec) -> fl
                 "provider": spec.provider_name,
                 "model": spec.model,
                 "label": spec.label,
-                "score": score,
+                "score": _score_at_pass_floor(score),
                 "error": error,
             }
         )
         scores.append(score)
         if error is not None:
             _record_judge_failure(case, error, raw, label=spec.label)
-    mean = sum(scores) / len(scores)
-    _record_ensemble(case, rows, mean)
+    mean = _mean_score(scores)
+    _record_ensemble(case, rows, _score_at_pass_floor(mean))
     return mean
 
 
@@ -1171,7 +1213,7 @@ def _score_configured_judge(
     case: Case,
     output: str,
     spec: _JudgeSpec,
-) -> tuple[float, str | None, str | None]:
+) -> tuple[float | Decimal, str | None, str | None]:
     """Return ``(score, error, raw)``. A failure scores 0 and does not record."""
     raw: str | None = None
     try:

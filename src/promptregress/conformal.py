@@ -41,8 +41,12 @@ are:
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import ROUND_CEILING, Context, Decimal
 
+from promptregress._numeric import decimal_spelling, is_finite_number
 from promptregress.gate import _fmt_precise
+
+_Number = float | Decimal
 
 
 @dataclass(frozen=True)
@@ -56,10 +60,10 @@ class ConformalResult:
     the same calibration fail scores (ties at the threshold count as pass).
     """
 
-    threshold: float
+    threshold: _Number
     n: int
-    alpha: float
-    guaranteed_bound: float
+    alpha: _Number
+    guaranteed_bound: _Number
     empirical_error_rate: float
 
 
@@ -80,9 +84,9 @@ class ConformalEvaluation:
 
 
 def calibrate_threshold(
-    scores: Sequence[float],
+    scores: Sequence[_Number],
     labels: Sequence[int],
-    alpha: float,
+    alpha: _Number,
 ) -> ConformalResult:
     """Fit a split-conformal score threshold that bounds the false-pass rate.
 
@@ -108,7 +112,7 @@ def calibrate_threshold(
     )
 
 
-def predict_pass(score: float, threshold: float) -> bool:
+def predict_pass(score: _Number, threshold: _Number) -> bool:
     """Return True when ``score >= threshold``.
 
     A ``+inf`` threshold never passes a finite score. Ties at a finite
@@ -117,13 +121,13 @@ def predict_pass(score: float, threshold: float) -> bool:
     """
     value = _score(score)
     cut = _predict_threshold(threshold)
-    return value >= cut
+    return _passes_cut(value, cut)
 
 
 def evaluate_threshold(
-    scores: Sequence[float],
+    scores: Sequence[_Number],
     labels: Sequence[int],
-    threshold: float,
+    threshold: _Number,
 ) -> ConformalEvaluation:
     """Empirical coverage and false-pass error of ``threshold`` on held-out pairs.
 
@@ -135,7 +139,7 @@ def evaluate_threshold(
     n_false_pass = 0
     n_false_fail = 0
     for score, label in zip(values, bits, strict=True):
-        passed = score >= cut
+        passed = _passes_cut(score, cut)
         if label == 0:
             n_fail += 1
             if passed:
@@ -160,8 +164,8 @@ def evaluate_threshold(
 
 def conformal_to_dict(result: ConformalResult) -> dict[str, object]:
     """JSON-ready conformal result. An infinite threshold is ``None``."""
-    threshold: float | None
-    if math.isfinite(result.threshold):
+    threshold: _Number | None
+    if is_finite_number(result.threshold):
         threshold = result.threshold
     else:
         threshold = None
@@ -181,21 +185,21 @@ def format_conformal(result: ConformalResult) -> list[str]:
         f"alpha={_fmt_precise(result.alpha)}",
         f"n={result.n}",
         f"threshold={_fmt_threshold(result.threshold)}",
-        f"guaranteed_bound={result.guaranteed_bound:.6f}",
+        f"guaranteed_bound={_fmt_precise(result.guaranteed_bound)}",
         f"empirical_error={result.empirical_error_rate:.6f}",
     ]
 
 
-def _fail_threshold(fail_scores: list[float], alpha: float) -> float:
+def _fail_threshold(fail_scores: list[_Number], alpha: _Number) -> _Number:
     n = len(fail_scores)
     rank = _split_conformal_rank(n, alpha)
     if rank > n:
         return math.inf
-    ordered = sorted(fail_scores)
+    ordered = sorted(fail_scores, key=decimal_spelling)
     return ordered[rank - 1]
 
 
-def _split_conformal_rank(n: int, alpha: float) -> int:
+def _split_conformal_rank(n: int, alpha: _Number) -> int:
     """1-based index ``k = ceil((n + 1) (1 - alpha))``.
 
     ``k == n + 1`` means the quantile is ``+inf``. ``n == 0`` returns 1.
@@ -203,32 +207,40 @@ def _split_conformal_rank(n: int, alpha: float) -> int:
     return n + 1 - _allowed_tail_count(n, alpha)
 
 
-def _allowed_tail_count(n: int, alpha: float) -> int:
-    # Compute floor((n+1)*alpha) exactly for the supplied float. An epsilon
+def _allowed_tail_count(n: int, alpha: _Number) -> int:
+    # Compute floor((n+1)*alpha) exactly for the supplied number. An epsilon
     # or a rounded product can admit an extra rank and violate bound <= alpha.
+    if isinstance(alpha, Decimal) and alpha.adjusted() + Decimal(n + 1).adjusted() < -1:
+        # The product is below one without constructing alpha's denominator.
+        return 0
     numerator, denominator = alpha.as_integer_ratio()
     return ((n + 1) * numerator) // denominator
 
 
-def _guaranteed_bound(n: int, alpha: float) -> float:
+def _guaranteed_bound(n: int, alpha: _Number) -> _Number:
     allowed = _allowed_tail_count(n, alpha)
-    return allowed / (n + 1)
+    bound = allowed / (n + 1)
+    if isinstance(alpha, Decimal) and decimal_spelling(bound) > alpha:
+        # Round upward at a precision that can represent alpha itself.
+        context = Context(prec=max(34, len(alpha.as_tuple().digits)), rounding=ROUND_CEILING)
+        return context.divide(Decimal(allowed), Decimal(n + 1))
+    return bound
 
 
-def _false_pass_rate(scores: Sequence[float], labels: Sequence[int], threshold: float) -> float:
+def _false_pass_rate(scores: Sequence[_Number], labels: Sequence[int], threshold: _Number) -> float:
     n_fail = 0
     n_false_pass = 0
     for score, label in zip(scores, labels, strict=True):
         if label == 0:
             n_fail += 1
-            if score >= threshold:
+            if _passes_cut(score, threshold):
                 n_false_pass += 1
     if n_fail == 0:
         return 0.0
     return n_false_pass / n_fail
 
 
-def _pairs(scores: Sequence[float], labels: Sequence[int]) -> tuple[list[float], list[int]]:
+def _pairs(scores: Sequence[_Number], labels: Sequence[int]) -> tuple[list[_Number], list[int]]:
     if len(scores) != len(labels):
         raise ValueError("scores and labels must have the same length")
     if len(scores) == 0:
@@ -238,13 +250,12 @@ def _pairs(scores: Sequence[float], labels: Sequence[int]) -> tuple[list[float],
     return values, bits
 
 
-def _score(value: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+def _score(value: _Number) -> _Number:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         raise ValueError("scores must be finite numbers in [0, 1]")
-    number = float(value)
-    if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+    if not is_finite_number(value) or not 0 <= value <= 1:
         raise ValueError("scores must be finite numbers in [0, 1]")
-    return number
+    return value if isinstance(value, Decimal) else float(value)
 
 
 def _label(value: int) -> int:
@@ -253,25 +264,33 @@ def _label(value: int) -> int:
     return value
 
 
-def _alpha(value: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+def _alpha(value: _Number) -> _Number:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         raise ValueError("alpha must be in (0, 1)")
-    number = float(value)
-    if not math.isfinite(number) or not 0.0 < number < 1.0:
+    if not is_finite_number(value) or not 0 < value < 1:
         raise ValueError("alpha must be in (0, 1)")
-    return number
+    return value
 
 
-def _predict_threshold(value: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+def _predict_threshold(value: _Number) -> _Number:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         raise ValueError("threshold must be a finite number or +inf")
-    number = float(value)
-    if math.isnan(number) or number == -math.inf:
+    if isinstance(value, Decimal):
+        invalid = value.is_nan() or (value.is_infinite() and value.is_signed())
+    else:
+        invalid = math.isnan(value) or value == -math.inf
+    if invalid:
         raise ValueError("threshold must be a finite number or +inf")
-    return number
+    return value
 
 
-def _fmt_threshold(value: float) -> str:
-    if not math.isfinite(value):
+def _passes_cut(score: _Number, threshold: _Number) -> bool:
+    if isinstance(score, Decimal) or isinstance(threshold, Decimal):
+        return decimal_spelling(score) >= decimal_spelling(threshold)
+    return score >= threshold
+
+
+def _fmt_threshold(value: _Number) -> str:
+    if not is_finite_number(value):
         return "+inf"
     return _fmt_precise(value)

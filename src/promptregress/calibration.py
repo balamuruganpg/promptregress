@@ -37,14 +37,19 @@ from pathlib import Path
 from statistics import mean
 from typing import TypeVar
 
-from promptregress._numeric import fraction_to_float, terminating_decimal
+from promptregress._numeric import (
+    decimal_from_json_number,
+    decimal_spelling,
+    exact_decimal_number,
+    fraction_to_float,
+)
 from promptregress.conformal import (
     ConformalResult,
     calibrate_threshold,
     conformal_to_dict,
     format_conformal,
 )
-from promptregress.gate import _decision_places
+from promptregress.gate import _fmt_precise
 from promptregress.loading import _dumps_with_decimals, strip_utf8_bom_text
 from promptregress.models import AssertionSpec, Case, JudgeAgreement, RunResult
 from promptregress.providers import Provider
@@ -83,14 +88,14 @@ class CalibrationReport:
     pearson: float | None
     spearman: float | None
     mae: float | Decimal
-    threshold: float
+    threshold: float | Decimal
     kappa: float | None
     raw_agreement: float
     both_pass: int
     judge_only: int
     human_only: int
     both_fail: int
-    judge_scores: list[float]
+    judge_scores: list[float | Decimal]
     human_scores: list[float | Decimal]
     notes: list[str]
     conformal: ConformalResult | None = None
@@ -171,17 +176,28 @@ def _centered_units(values: Sequence[float | Decimal]) -> list[int]:
 
 
 def _mean_absolute_error(
-    left: Sequence[float], right: Sequence[float | Decimal]
+    left: Sequence[float | Decimal], right: Sequence[float | Decimal]
 ) -> float | Decimal:
-    total = sum(
-        (abs(Fraction(a) - Fraction(b)) for a, b in zip(left, right, strict=True)), Fraction()
-    )
+    # With exact labels or judge scores, use the same numbers as the exported rows.
+    decimal_scores = any(isinstance(score, Decimal) for scores in (left, right) for score in scores)
+    if decimal_scores:
+        total = sum(
+            (
+                abs(Fraction(decimal_spelling(a)) - Fraction(decimal_spelling(b)))
+                for a, b in zip(left, right, strict=True)
+            ),
+            Fraction(),
+        )
+    else:
+        total = sum(
+            (abs(Fraction(a) - Fraction(b)) for a, b in zip(left, right, strict=True)), Fraction()
+        )
     average = total / len(left)
     rounded = fraction_to_float(average)
     if not average or math.ulp(0.0) <= average <= sys.float_info.max:
         return rounded
     try:
-        return terminating_decimal(average)
+        return exact_decimal_number(average)
     except ValueError:
         return Context(prec=34).divide(Decimal(average.numerator), Decimal(average.denominator))
 
@@ -206,12 +222,12 @@ def cohens_kappa(
 
 
 def calibrate(
-    judge_scores: Sequence[float],
+    judge_scores: Sequence[float | Decimal],
     human_scores: Sequence[float | Decimal],
     *,
-    threshold: float = 0.5,
+    threshold: float | Decimal = 0.5,
     notes: Sequence[str] = (),
-    conformal_alpha: float | None = None,
+    conformal_alpha: float | Decimal | None = None,
 ) -> CalibrationReport:
     """Compare judge scores with human scores.
 
@@ -226,12 +242,8 @@ def calibrate(
     if not judge:
         raise ValueError("calibrate requires at least one pair of scores")
     cut = _threshold(threshold)
-    # Exact labels use the same decimal cut shown in the report.
-    decimal_cut = Decimal(str(cut))
-    judge_bin = [1 if score >= cut else 0 for score in judge]
-    human_bin = [
-        int(score >= (decimal_cut if isinstance(score, (int, Decimal)) else cut)) for score in human
-    ]
+    judge_bin = [int(_passes_cut(score, cut)) for score in judge]
+    human_bin = [int(_passes_cut(score, cut)) for score in human]
     both_pass, judge_only, human_only, both_fail = _confusion(judge_bin, human_bin)
     kappa, agreement = _kappa_from_counts(both_pass, judge_only, human_only, both_fail)
     conformal = None
@@ -366,7 +378,7 @@ def load_calibration_jsonl(path: str | Path) -> list[CalibrationExample]:
         if raw.strip() == "":
             continue
         try:
-            payload = json.loads(raw, parse_float=Decimal)
+            payload = json.loads(raw, parse_float=decimal_from_json_number)
         except json.JSONDecodeError as exc:
             raise ValueError(f"{path}:{line_number}: invalid JSON: {exc.msg}") from exc
         except InvalidOperation as exc:
@@ -381,7 +393,7 @@ def score_with_judge(
     examples: Sequence[CalibrationExample],
     judge: Provider,
     rubric: str,
-) -> tuple[list[float], list[str]]:
+) -> tuple[list[float | Decimal], list[str]]:
     """Score each example with the ``llm_judge`` scorer.
 
     Judge failures stay inside that scorer: the score is 0 and the note is
@@ -389,7 +401,7 @@ def score_with_judge(
     """
     if not isinstance(rubric, str) or rubric.strip() == "":
         raise ValueError("rubric must be a non-empty string")
-    scores: list[float] = []
+    scores: list[float | Decimal] = []
     notes: list[str] = []
     for index, example in enumerate(examples):
         case = Case(
@@ -399,7 +411,11 @@ def score_with_judge(
             assertions=[AssertionSpec(kind="llm_judge", params={"rubric": rubric.strip()})],
         )
         outcome = score_case(case, example.output, context=ScoringContext(judge=judge))
-        scores.append(float(outcome[1]))
+        scores.append(
+            outcome[1]
+            if outcome._exact_score is None
+            else exact_decimal_number(outcome._exact_score)
+        )
         notes.extend(outcome.notes)
     return scores, notes
 
@@ -409,8 +425,8 @@ def calibrate_examples(
     judge: Provider,
     rubric: str,
     *,
-    threshold: float = 0.5,
-    conformal_alpha: float | None = None,
+    threshold: float | Decimal = 0.5,
+    conformal_alpha: float | Decimal | None = None,
 ) -> CalibrationReport:
     """Run ``llm_judge`` on each example and calibrate against ``human_score``."""
     judge_scores, notes = score_with_judge(examples, judge, rubric)
@@ -457,23 +473,15 @@ def render_calibration_json(report: CalibrationReport) -> str:
 def format_calibration(report: CalibrationReport) -> str:
     """Human table plus a JSON document. Ends with a newline.
 
-    Scores usually print six decimal places. The threshold and exact human
-    labels keep their digits when needed to reproduce the pass/fail bins.
+    Scores and thresholds retain the digits needed to reproduce the pass/fail bins.
     """
-    places = 6
-    for human, judge in zip(report.human_scores, report.judge_scores, strict=True):
-        places = max(places, _decision_places(judge, report.threshold))
-        if report.conformal is not None:
-            places = max(places, _decision_places(judge, report.conformal.threshold))
-        if isinstance(human, (int, float)):
-            places = max(places, _decision_places(human, report.threshold))
     lines = [
         "calibration",
         f"n={report.n}",
         f"pearson={_fmt_optional(report.pearson)}",
         f"spearman={_fmt_optional(report.spearman)}",
-        f"mae={_format_number(report.mae, 6)}",
-        f"threshold={_format_number(Decimal(str(report.threshold)), places)}",
+        f"mae={_fmt_precise(report.mae)}",
+        f"threshold={_format_score(report.threshold)}",
         f"kappa={_fmt_optional(report.kappa)}",
         f"raw_agreement={report.raw_agreement:.6f}",
         f"both_pass={report.both_pass}",
@@ -491,7 +499,7 @@ def format_calibration(report: CalibrationReport) -> str:
         ]
     )
     for human, judge in zip(report.human_scores, report.judge_scores, strict=True):
-        lines.append(f"| {_format_number(human, places)} | {judge:.{places}f} |")
+        lines.append(f"| {_format_score(human)} | {_format_score(judge)} |")
     if report.notes:
         lines.extend(["", "notes:"])
         lines.extend(f"- {note}" for note in report.notes)
@@ -672,13 +680,16 @@ def _finite(value: _LeftScore, label: str) -> _LeftScore:
     return value
 
 
-def _threshold(value: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+def _threshold(value: float | Decimal) -> float | Decimal:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         raise ValueError("threshold must be a finite number")
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError("threshold must be a finite number")
-    return number
+    return _finite(value, "threshold")
+
+
+def _passes_cut(score: float | Decimal, cut: float | Decimal) -> bool:
+    if isinstance(score, (int, Decimal)) or isinstance(cut, Decimal):
+        return decimal_spelling(score) >= decimal_spelling(cut)
+    return score >= cut
 
 
 def _confusion(judge_bin: Sequence[int], human_bin: Sequence[int]) -> tuple[int, int, int, int]:
@@ -804,10 +815,5 @@ def _fmt_optional(value: float | None) -> str:
     return f"{value:.6f}"
 
 
-def _format_number(value: float | Decimal, places: int) -> str:
-    if isinstance(value, int):
-        value = Decimal(value)
-    text = f"{value:.{places}f}"
-    if isinstance(value, Decimal) and Decimal(text) != value:
-        return str(value)
-    return text
+def _format_score(value: float | Decimal) -> str:
+    return _fmt_precise(decimal_spelling(value))

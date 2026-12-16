@@ -16,6 +16,7 @@ from uuid import uuid4
 
 import yaml
 
+from promptregress._numeric import decimal_from_json_number
 from promptregress.models import AssertionSpec, Case, ScoringConfig, Suite
 
 
@@ -399,11 +400,11 @@ class _JSONFloat(float):
 
     def case_latency_number(self) -> float | Decimal:
         """Keep source digits exact when recomputing aggregates from case rows."""
-        return Decimal(self.source)
+        return decimal_from_json_number(self.source)
 
     def latency_number(self) -> float | Decimal:
         """Restore exact latency spellings that would change in binary64."""
-        exact = Decimal(self.source)
+        exact = decimal_from_json_number(self.source)
         if not self.has_exact_latency() and exact == Decimal(str(float(self))):
             return float(self)
         return exact

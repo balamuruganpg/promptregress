@@ -864,14 +864,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     calibrate_parser.add_argument(
         "--threshold",
-        type=float,
+        type=_parse_calibration_decimal,
         default=0.5,
         help="Pass cut for Cohen's kappa. A score at or above this is a pass (default: 0.5)",
     )
     calibrate_parser.add_argument(
         "--conformal-alpha",
-        type=float,
-        default=0.1,
+        type=_parse_calibration_decimal,
+        default=Decimal("0.1"),
         help=(
             "Split-conformal false-pass level in (0, 1). The report includes "
             "the score threshold whose finite-sample bound is at most this "
@@ -1979,8 +1979,8 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
         examples,
         judge,
         str(args.rubric),
-        threshold=float(args.threshold),
-        conformal_alpha=float(args.conformal_alpha),
+        threshold=args.threshold,
+        conformal_alpha=args.conformal_alpha,
     )
     if args.out:
         atomic_write_text(str(args.out), render_calibration_json(report))
@@ -2170,6 +2170,13 @@ def _parse_cost_budget(value: str) -> Decimal:
         return Decimal(value)
     except InvalidOperation as exc:
         raise argparse.ArgumentTypeError(f"invalid dollar amount: {value!r}") from exc
+
+
+def _parse_calibration_decimal(value: str) -> Decimal:
+    try:
+        return Decimal(value)
+    except InvalidOperation as exc:
+        raise argparse.ArgumentTypeError(f"invalid number: {value!r}") from exc
 
 
 def _parse_latency_budget(value: str) -> int | float | Decimal:

@@ -313,7 +313,7 @@ def format_pareto(report: ParetoReport) -> str:
     return strip_unpaired_surrogates("\n".join(lines) + "\n")
 
 
-def pareto_to_dict(report: ParetoReport, *, exact_costs: bool = False) -> dict[str, object]:
+def pareto_to_dict(report: ParetoReport, *, exact_costs: bool = True) -> dict[str, object]:
     """Map the report fields in display order, optionally retaining Decimal costs."""
     latencies = _latency_numbers(report.rows)
     return {
