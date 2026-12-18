@@ -13,8 +13,9 @@ variants stay on the frontier. The comparison is exact. There is no
 Cost is the run's estimated USD (``cost.usd``). A missing ``cost`` object,
 or ``cost.usd`` of null, is a missing cost. Latency is the mean of per-case
 ``latency_ms``. Means of saved latencies are compared exactly, so adjacent
-integers stay distinct above ``2**53``. JSON keeps the rounded float mean
-when it fits and the exact decimal mean on overflow.
+integers stay distinct above ``2**53``. JSON preserves exact latency means
+when they have a finite decimal expansion and rounds repeating means
+with enough precision to preserve their ordering.
 Text prints the exact mean when that float's six-decimal rendering disagrees
 with it, and adds decimals when six places would hide a difference between
 rows. Cost text prints the exact amount when its eight-decimal float
@@ -63,7 +64,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from promptregress._numeric import format_fraction, mean_latency_number, mean_latency_numbers
+from promptregress._numeric import format_fraction, mean_latency_numbers
 from promptregress.history import is_history_record
 from promptregress.irt import run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
@@ -87,8 +88,9 @@ PARETO_NOTE = (
     "name, ascending, in code-point order. Frontier rows are listed first, "
     "by score descending, then by each minimised axis in use, ascending, "
     "then by name ascending. Dominated rows follow, by dominated_by "
-    "ascending, then by that same key. The table rounds; JSON keeps the "
-    "stored floats. The frontier describes only these runs. It is not a "
+    "ascending, then by that same key. The table rounds; JSON retains "
+    "exact latency means and preserves distinct axis values. The frontier "
+    "describes only these runs. It is not a "
     "confidence interval, and it does not change the gate."
 )
 
@@ -293,7 +295,7 @@ def format_pareto(report: ParetoReport) -> str:
     exact_scores = _score_numbers(report.rows, exact=True) if score_places is None else {}
     cost_places = _cost_places(report.rows)
     latency_places = _latency_places(report.rows)
-    exact_latencies = _latency_numbers(report.rows, exact=True) if latency_places is None else {}
+    exact_latencies = _latency_numbers(report.rows) if latency_places is None else {}
     body = []
     for row in report.rows:
         if latency_places is None:
@@ -402,7 +404,7 @@ def _format_cost(row: ParetoRow, places: int | None) -> str:
 def _format_latency(row: ParetoRow, places: int) -> str:
     """Latency at ``places`` decimals, using the exact mean when it disagrees.
 
-    JSON keeps ``latency_ms``. Six decimals stay when they already show the
+    JSON retains the exact latency axis. Six decimals stay when they already show the
     relationship between rows.
     """
     latency = row.latency_ms
@@ -444,22 +446,15 @@ def _latency_places(rows: Sequence[ParetoRow]) -> int | None:
     )
 
 
-def _latency_numbers(
-    rows: Sequence[ParetoRow], *, exact: bool = False
-) -> dict[str, float | Decimal]:
+def _latency_numbers(rows: Sequence[ParetoRow]) -> dict[str, float | Decimal]:
     present = [row for row in rows if row.latency_ms is not None]
-    if not exact:
-        values = [
-            mean_latency_number(row.latency_ms) for row in present if row.latency_ms is not None
-        ]
-        if _column_faithful(present, [str(value) for value in values], _latency_identity):
-            return {row.name: value for row, value in zip(present, values, strict=True)}
-
     return _exact_axis_numbers(present, _latency_identity)
 
 
 def _score_numbers(rows: Sequence[ParetoRow], *, exact: bool = False) -> dict[str, float | Decimal]:
-    if not exact and _column_faithful(rows, [str(row.score) for row in rows], _score_identity):
+    if not exact and _column_faithful(
+        rows, [str(row.score) for row in rows], _score_identity, distinguish_zero=True
+    ):
         return {row.name: row.score for row in rows}
     return _exact_axis_numbers(rows, _score_identity)
 
@@ -590,7 +585,9 @@ def _validate(point: VariantPoint) -> VariantPoint:
     if not isinstance(point.name, str) or point.name == "":
         origin = point.source or "pareto"
         raise ValueError(f"{origin}: variant name is empty")
-    score = _as_finite(point.score, f"{where}: mean score")
+    score = point.score
+    if not isinstance(score, int) or isinstance(score, bool):
+        score = _as_finite(score, f"{where}: mean score")
     cost = point.cost
     if isinstance(cost, Decimal):
         if not cost.is_finite():

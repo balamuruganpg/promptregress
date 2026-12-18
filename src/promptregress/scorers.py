@@ -254,13 +254,15 @@ def _score_assertions(
     output: str,
     weights: Mapping[str, float] | None = None,
 ) -> tuple[dict[str, float], float, bool, Fraction | None, dict[str, Fraction]]:
-    parts: list[tuple[str, _Score, float]] = []
+    parts: list[tuple[str, _Score, Fraction]] = []
     buckets: dict[str, list[_Score]] = {}
     for assertion in case.assertions:
         value = _score_one(case, output, assertion)
         # Suite weights scale a kind. Equal scales cancel, so the historical
         # mean of assertion weights is unchanged when every kind weighs the same.
-        effective = assertion.weight * _scorer_weight(assertion.kind, weights)
+        effective = _score_fraction(assertion.weight) * _score_fraction(
+            _scorer_weight(assertion.kind, weights)
+        )
         parts.append((assertion.kind, value, effective))
         buckets.setdefault(assertion.kind, []).append(value)
     means = {kind: _mean_score(values) for kind, values in buckets.items()}
@@ -272,21 +274,16 @@ def _score_assertions(
     }
     exact_scores = {kind: value for kind, value in means.items() if isinstance(value, Fraction)}
     exact_score = None
-    weight_sum = sum(weight for _, _, weight in parts)
+    weight_sum = sum((weight for _, _, weight in parts), Fraction())
     if weight_sum <= 0:
         weighted = 0.0
-    elif math.isfinite(weight_sum) and any(
-        kind == "llm_judge" or not isinstance(value, float) for kind, value, _ in parts
-    ):
+    else:
         numerator = sum(
-            (_score_fraction(value) * Fraction(str(weight)) for _, value, weight in parts),
+            (_score_fraction(value) * weight for _, value, weight in parts),
             Fraction(),
         )
-        denominator = sum((Fraction(str(weight)) for _, _, weight in parts), Fraction())
-        exact_score = numerator / denominator
+        exact_score = numerator / weight_sum
         weighted = _score_at_pass_floor(exact_score)
-    else:
-        weighted = sum(float(value) * weight for _, value, weight in parts) / weight_sum
     exact_ok = all(value >= EXACT_PASS_FLOOR for kind, value, _ in parts if kind in EXACT_KINDS)
     graded_present = any(kind not in EXACT_KINDS for kind, _, _ in parts)
     if graded_present:
@@ -773,6 +770,8 @@ def _tfidf_vectors(docs: list[list[str]]) -> list[dict[str, float]]:
 
 
 def _cosine(left: dict[str, float], right: dict[str, float]) -> float:
+    if left and left == right:
+        return 1.0
     dot = sum(weight * right.get(token, 0.0) for token, weight in left.items())
     left_norm = math.sqrt(sum(weight * weight for weight in left.values()))
     right_norm = math.sqrt(sum(weight * weight for weight in right.values()))

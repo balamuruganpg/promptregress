@@ -175,23 +175,11 @@ def _centered_units(values: Sequence[float | Decimal]) -> list[int]:
     return [len(units) * value - total for value in units]
 
 
-def _mae_score_rows(
-    left: list[float | Decimal], right: list[float | Decimal]
-) -> tuple[list[float | Decimal], list[float | Decimal]]:
-    """Preserve the full large float operands of overflowing row errors."""
-    judges: list[float | Decimal] = []
-    humans: list[float | Decimal] = []
-    for judge, human in zip(left, right, strict=True):
-        if abs(Fraction(judge) - Fraction(human)) > sys.float_info.max:
-            # Keep ordinary decimal score spellings, even when other rows (or
-            # an integral label rather than a float label) cause overflow.
-            if isinstance(judge, float) and abs(judge) > sys.float_info.max / 2:
-                judge = Decimal.from_float(judge)
-            if isinstance(human, float) and abs(human) > sys.float_info.max / 2:
-                human = Decimal.from_float(human)
-        judges.append(judge)
-        humans.append(human)
-    return judges, humans
+def _calibration_number(value: float | Decimal) -> float | Decimal:
+    """Preserve large float operands consistently, independent of row errors."""
+    if isinstance(value, float) and abs(value) > sys.float_info.max / 2:
+        return Decimal.from_float(value)
+    return value
 
 
 def _mean_absolute_error(
@@ -254,8 +242,9 @@ def calibrate(
     judge, human = _pair(judge_scores, human_scores, "scores")
     if not judge:
         raise ValueError("calibrate requires at least one pair of scores")
-    judge, human = _mae_score_rows(judge, human)
-    cut = _threshold(threshold)
+    judge = [_calibration_number(score) for score in judge]
+    human = [_calibration_number(score) for score in human]
+    cut = _calibration_number(_threshold(threshold))
     judge_bin = [int(_passes_cut(score, cut)) for score in judge]
     human_bin = [int(_passes_cut(score, cut)) for score in human]
     both_pass, judge_only, human_only, both_fail = _confusion(judge_bin, human_bin)

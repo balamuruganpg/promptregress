@@ -9,6 +9,7 @@ from statistics import mean
 from typing import Any, Literal
 
 from promptregress._numeric import (
+    decimal_spelling,
     exact_decimal_number,
     fraction_to_float,
     interpolated_percentile,
@@ -177,7 +178,7 @@ class CostEstimate:
             return None
         if self.exact_usd is not None:
             return self.exact_usd
-        return self.usd if isinstance(self.usd, Decimal) else Decimal(str(self.usd))
+        return decimal_spelling(self.usd)
 
 
 @dataclass(frozen=True)
@@ -203,11 +204,7 @@ class RunResult:
     def mean_score(self) -> float:
         if not self.results:
             return 0.0
-        average = sum(result.score for result in self.results) / len(self.results)
-        if math.isfinite(average):
-            return average
-        # The exact sum used by statistics.mean can exceed a float before division.
-        return mean(result.score for result in self.results)
+        return float(mean(result.score for result in self.results))
 
     @property
     def pass_rate(self) -> float:
@@ -327,10 +324,7 @@ class RunResult:
         """Mean of the per-case population score sds. An empty run is ``0``."""
         if not self.results:
             return 0.0
-        average = sum(result.score_sd for result in self.results) / len(self.results)
-        if math.isfinite(average):
-            return average
-        return mean(result.score_sd for result in self.results)
+        return float(mean(result.score_sd for result in self.results))
 
     def by_id(self) -> dict[str, CaseResult]:
         """Map case id to result. Later duplicates overwrite earlier ones."""

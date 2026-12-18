@@ -25,10 +25,14 @@ not trip it. The rate must be a finite number in ``[0, 1]``.
 """
 
 import math
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
+from statistics import mean, pvariance
 
+from promptregress._numeric import sqrt_ratio
 from promptregress.baseline import _NAME, _saved_at, baselines_dir, load_baseline
 from promptregress.gate import _distinct_column_places, _fmt_at
 from promptregress.models import RunResult
@@ -241,7 +245,7 @@ def _one_case(
     passed = tuple(item[0] for item in points)
     scores = tuple(item[1] for item in points)
     present = len(scores)
-    mean = sum(scores) / present
+    average = mean(scores)
     if present == n_suite:
         flips = _flip_count(passed)
         rate: float | None = flips / (n_suite - 1)
@@ -259,7 +263,7 @@ def _one_case(
         passed=passed,
         flip_count=flip_count,
         flip_rate=rate,
-        mean=mean,
+        mean=average,
         sd=_population_sd(scores),
         minimum=min(scores),
         maximum=max(scores),
@@ -280,25 +284,14 @@ def _population_sd(values: Sequence[float]) -> float:
     ``ValueError``. A spread of extreme finite scores can make a squared
     deviation exceed the float range.
     """
-    count = len(values)
-    if count == 0:
+    if not values:
         return 0.0
-    first = values[0]
-    if all(value == first for value in values):
-        return 0.0
-    mean = sum(values) / count
-    try:
-        variance = sum((value - mean) ** 2 for value in values) / count
-    except OverflowError as exc:
-        raise ValueError("population standard deviation is not a finite number") from exc
-    if not math.isfinite(variance):
+    if any(not math.isfinite(value) for value in values):
         raise ValueError("population standard deviation is not a finite number")
-    if variance < 0.0:
-        variance = 0.0
-    deviation = math.sqrt(variance)
-    if not math.isfinite(deviation):
+    variance = pvariance(Fraction(value) for value in values)
+    if variance > sys.float_info.max:
         raise ValueError("population standard deviation is not a finite number")
-    return deviation
+    return sqrt_ratio(variance.numerator, variance.denominator)
 
 
 def _sort_key(case: FlakyCase) -> tuple[bool, float, float, str]:

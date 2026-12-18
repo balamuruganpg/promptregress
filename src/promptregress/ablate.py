@@ -42,6 +42,7 @@ import re
 import tempfile
 from collections.abc import Collection
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 from promptregress.cache import ResponseCache
@@ -50,7 +51,7 @@ from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.models import RunResult, Suite
 from promptregress.providers import Provider
 from promptregress.runner import run_suite
-from promptregress.stats import paired_bootstrap_ci
+from promptregress.stats import _score_summary, paired_bootstrap_ci
 
 # Same tie band as compare_runs. A smaller per-case difference is stored as 0.
 _TIE_EPS = 1e-12
@@ -347,15 +348,13 @@ def _ablate_parsed(
             samples=samples,
         )
         diffs, affected = _paired_diffs(full, ablated)
-        diffs.sort(reverse=True)
-        ci_low, ci_high = paired_bootstrap_ci(
+        delta, ci_low, ci_high, _ = _score_summary(
             diffs,
             n_boot=n_boot,
             seed=seed,
             alpha=alpha,
             method=ci_method,
         )
-        delta = sum(diffs) / len(diffs)
         impacts.append(
             SectionImpact(
                 name=section.name,
@@ -379,18 +378,18 @@ def _ablate_parsed(
     )
 
 
-def _paired_diffs(full: RunResult, ablated: RunResult) -> tuple[list[float], list[str]]:
+def _paired_diffs(full: RunResult, ablated: RunResult) -> tuple[list[Fraction], list[str]]:
     """Paired ``ablated - full`` diffs in suite order, plus ids that moved."""
     full_ids = [result.case_id for result in full.results]
     ablated_ids = [result.case_id for result in ablated.results]
     if full_ids != ablated_ids:
         raise ValueError("ablated run cases do not match the full run")
-    diffs: list[float] = []
+    diffs: list[Fraction] = []
     affected: list[str] = []
     for base, other in zip(full.results, ablated.results, strict=True):
-        raw = other.score - base.score
+        raw = Fraction(other.score) - Fraction(base.score)
         if abs(raw) <= _TIE_EPS:
-            diffs.append(0.0)
+            diffs.append(Fraction())
         else:
             diffs.append(raw)
             affected.append(other.case_id)

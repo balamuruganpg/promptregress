@@ -273,7 +273,7 @@ def _cost_reason(result: RunResult, max_cost_usd: int | float | Decimal) -> str:
         return f"FAIL cost: {detail} (budget {limit})."
     usd = estimate.usd
     exact = estimate.exact_usd
-    if isinstance(usd, Decimal):
+    if isinstance(usd, (int, Decimal)):
         # Match report reload's representation of the published amount.
         decimal_amount = estimate.decimal_usd
         assert decimal_amount is not None

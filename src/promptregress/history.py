@@ -191,6 +191,9 @@ def append_history(record: Mapping[str, Any], path: str | Path | None = None) ->
                 value = metrics.get(field)
                 if isinstance(value, float):
                     metrics[field] = _json_score_difference(value)
+        for field, value in metrics.items():
+            if isinstance(value, _JSONFloat) and math.isfinite(value):
+                metrics[field] = _metric_number(value)
         payload["metrics"] = metrics
     try:
         line = json.dumps(payload, ensure_ascii=False)
@@ -581,7 +584,7 @@ def _metric_number(value: _HistoryNumber) -> _HistoryNumber:
             exact = decimal_from_json_number(value.source)
         except InvalidOperation:
             return float(value)
-        if exact != Decimal.from_float(value):
+        if exact != Decimal.from_float(value) or exact != decimal_spelling(value):
             return exact
     return value
 
@@ -649,8 +652,13 @@ def _render_metric(value: object, field: str, *, places: int | None = None) -> s
     except OverflowError as exc:
         raise ValueError(f"metrics.{field} must be a finite number") from exc
     exact = _metric_number(value)
-    if field == "mean_diff" and (
-        not isinstance(exact, Decimal) or exact == decimal_spelling(number)
+    if (
+        field == "mean_diff"
+        and not isinstance(exact, int)
+        and (
+            not isinstance(exact, Decimal)
+            or (exact == decimal_spelling(number) and abs(exact) < 2**53)
+        )
     ):
         rendered = _fmt_vs_zero(number)
     else:
