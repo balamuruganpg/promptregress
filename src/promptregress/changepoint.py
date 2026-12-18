@@ -67,14 +67,17 @@ import math
 import random
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from promptregress._numeric import decimal_from_json_number
 from promptregress._numeric import format_fraction as _format_fraction
+from promptregress._numeric import sqrt_ratio as _sqrt_ratio
 from promptregress.gate import _fmt_pair, _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
+from promptregress.loading import _JSONFloat
 
 MIN_RUNS = 8
 DEFAULT_SEED = 13
@@ -178,7 +181,7 @@ def detect_changepoint(
     permutation_count = _permutations(permutations)
     if len(records) == 0:
         raise ValueError("empty history")
-    scored: list[tuple[int | float, RunRef]] = []
+    scored: list[tuple[int | float | Decimal, RunRef]] = []
     skipped = 0
     for record_index, record in enumerate(records):
         if not isinstance(record, Mapping):
@@ -197,10 +200,10 @@ def detect_changepoint(
     if all(score == scores[0] for score in scores):
         raise ValueError("constant series: no variance to test")
 
-    # Integers and binary floats have power-of-two denominators. Sum them in
-    # common integer units so adjacent values across the range stay distinct.
+    # Sum exact numeric values in common integer units, including decimal
+    # history tokens whose denominators need not be powers of two.
     ratios = [score.as_integer_ratio() for score in scores]
-    denominator = max(divisor for _, divisor in ratios)
+    denominator = math.lcm(*(divisor for _, divisor in ratios))
     units = [numerator * (denominator // divisor) for numerator, divisor in ratios]
     total = sum(units)
     change_index, gap_numerator = _best_split(units, total)
@@ -246,25 +249,6 @@ def detect_changepoint(
         exact_before_mean=exact_before_mean,
         exact_after_mean=exact_after_mean,
     )
-
-
-def _sqrt_ratio(numerator: int, denominator: int) -> float:
-    """Round the square root of a positive ratio directly to binary64."""
-    # Locate the result's binade to determine its float spacing.
-    log_ratio = numerator.bit_length() - denominator.bit_length()
-    if (numerator << max(0, -log_ratio)) < (denominator << max(0, log_ratio)):
-        log_ratio -= 1
-    exponent = max(-1074, log_ratio // 2 - 52)
-    numerator <<= max(0, -2 * exponent)
-    denominator <<= max(0, 2 * exponent)
-
-    # Find the integer significand, then compare to the exact midpoint
-    # between it and its successor. Resolve exact ties toward even.
-    significand = math.isqrt(numerator // denominator)
-    midpoint_squared = denominator * (2 * significand + 1) ** 2
-    if 4 * numerator > midpoint_squared or (4 * numerator == midpoint_squared and significand % 2):
-        significand += 1
-    return math.ldexp(float(significand), exponent)
 
 
 def format_changepoint(report: ChangePointReport) -> str:
@@ -449,7 +433,7 @@ def _permutation_p_value(
     return (exceed + 1) / (permutations + 1)
 
 
-def _score_of(record: Mapping[str, Any], record_index: int) -> int | float | None:
+def _score_of(record: Mapping[str, Any], record_index: int) -> int | float | Decimal | None:
     """Return the finite mean, ``None`` when the row has no mean, or raise."""
     metrics = record.get("metrics")
     if not isinstance(metrics, Mapping) or "mean_score" not in metrics:
@@ -464,6 +448,11 @@ def _score_of(record: Mapping[str, Any], record_index: int) -> int | float | Non
         raise ValueError(f"{where}: mean_score must be a finite number") from exc
     if not math.isfinite(value):
         raise ValueError(f"{where}: mean_score is non-finite")
+    if isinstance(raw, _JSONFloat):
+        try:
+            return decimal_from_json_number(raw.source)
+        except InvalidOperation as exc:
+            raise ValueError(f"{where}: mean_score must be a finite number") from exc
     return raw
 
 

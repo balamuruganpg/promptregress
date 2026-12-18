@@ -13,7 +13,6 @@ an echo provider whose model is absent from the table. A bad file raises
 """
 
 import math
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -129,7 +128,8 @@ def cost_delta(
 
     ``None`` when either side has no numeric estimate. The note joins the
     notes that are set. Both numeric and note-free returns ``(delta, None)``.
-    With exact costs, keep a Decimal whenever the float's JSON spelling loses digits.
+    Keep a Decimal whenever the float's JSON spelling loses digits of the
+    difference between the two published amounts.
     """
     notes = [item.note for item in (baseline, candidate) if item.note]
     note = "; ".join(notes) if notes else None
@@ -144,12 +144,7 @@ def cost_delta(
             or isinstance(candidate.usd, Decimal)
             or (exact_costs and (baseline.exact_usd is not None or candidate.exact_usd is not None))
         )
-        if exact_costs or decimal_amounts:
-            return exact_decimal_number(exact, exact_float_value=decimal_amounts), note
-        rounded = fraction_to_float(exact)
-        if abs(exact) > sys.float_info.max or (rounded == 0.0 and exact):
-            return terminating_decimal(exact), note
-        return rounded, note
+        return exact_decimal_number(exact, exact_float_value=decimal_amounts), note
     return float(candidate.usd) - float(baseline.usd), note
 
 

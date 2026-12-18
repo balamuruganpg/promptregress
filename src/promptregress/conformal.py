@@ -42,6 +42,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Context, Decimal
+from fractions import Fraction
 
 from promptregress._numeric import decimal_spelling, is_finite_number
 from promptregress.gate import _fmt_precise
@@ -230,12 +231,18 @@ def _allowed_tail_count(n: int, alpha: _Number) -> int:
 
 def _guaranteed_bound(n: int, alpha: _Number) -> _Number:
     allowed = _allowed_tail_count(n, alpha)
+    exact = Fraction(allowed, n + 1)
     bound = allowed / (n + 1)
-    if isinstance(alpha, Decimal) and decimal_spelling(bound) > alpha:
-        # Round upward at a precision that can represent alpha itself.
-        context = Context(prec=max(34, len(alpha.as_tuple().digits)), rounding=ROUND_CEILING)
-        return context.divide(Decimal(allowed), Decimal(n + 1))
-    return bound
+    if Fraction(str(bound)) < exact:
+        bound = math.nextafter(bound, math.inf)
+    level = decimal_spelling(alpha)
+    if isinstance(alpha, float) and _allowed_tail_count(n, level) != allowed:
+        level = Decimal.from_float(alpha)
+    if decimal_spelling(bound) <= level:
+        return bound
+    # No sufficiently precise float spelling fits below the supplied alpha.
+    context = Context(prec=max(34, len(level.as_tuple().digits)), rounding=ROUND_CEILING)
+    return context.divide(Decimal(allowed), Decimal(n + 1))
 
 
 def _false_pass_rate(scores: Sequence[_Number], labels: Sequence[int], threshold: _Number) -> float:

@@ -175,6 +175,22 @@ def _centered_units(values: Sequence[float | Decimal]) -> list[int]:
     return [len(units) * value - total for value in units]
 
 
+def _mae_score_rows(
+    left: list[float | Decimal], right: list[float | Decimal]
+) -> tuple[list[float | Decimal], list[float | Decimal]]:
+    """Keep the full binary score values when their MAE exceeds binary64."""
+    scores: list[float | Decimal] = [*left, *right]
+    if all(isinstance(score, float) for score in scores) and any(
+        abs(float(score)) > sys.float_info.max / 2 for score in scores
+    ):
+        binary_total = sum(
+            (abs(Fraction(a) - Fraction(b)) for a, b in zip(left, right, strict=True)), Fraction()
+        )
+        if binary_total / len(left) > sys.float_info.max:
+            return [Decimal(score) for score in left], [Decimal(score) for score in right]
+    return left, right
+
+
 def _mean_absolute_error(
     left: Sequence[float | Decimal], right: Sequence[float | Decimal]
 ) -> float | Decimal:
@@ -187,18 +203,6 @@ def _mean_absolute_error(
         Fraction(),
     )
     average = total / len(left)
-    # The public numerical API also accepts arbitrary finite floats. Preserve
-    # its exact binary overflow result for errors larger than binary64.
-    scores: list[float | Decimal] = [*left, *right]
-    if all(isinstance(score, float) for score in scores) and any(
-        abs(float(score)) > sys.float_info.max / 2 for score in scores
-    ):
-        binary_total = sum(
-            (abs(Fraction(a) - Fraction(b)) for a, b in zip(left, right, strict=True)), Fraction()
-        )
-        binary_average = binary_total / len(left)
-        if binary_average > sys.float_info.max:
-            average = binary_average
     try:
         return exact_decimal_number(average)
     except ValueError:
@@ -247,6 +251,7 @@ def calibrate(
     judge, human = _pair(judge_scores, human_scores, "scores")
     if not judge:
         raise ValueError("calibrate requires at least one pair of scores")
+    judge, human = _mae_score_rows(judge, human)
     cut = _threshold(threshold)
     judge_bin = [int(_passes_cut(score, cut)) for score in judge]
     human_bin = [int(_passes_cut(score, cut)) for score in human]

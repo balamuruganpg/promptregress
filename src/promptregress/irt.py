@@ -717,7 +717,7 @@ def _optional_numbers(item: dict[Any, Any], key: str, label: str, index: int) ->
     value = item[key]
     if not isinstance(value, list):
         raise ValueError(f"{label}: results[{index}].{key} must be a list of numbers")
-    return [_require_finite(entry, f"{label}: results[{index}].{key}") for entry in value]
+    return [_report_score(entry, f"{label}: results[{index}].{key}") for entry in value]
 
 
 def _optional_strings(item: dict[Any, Any], key: str, label: str, index: int) -> list[str]:

@@ -23,6 +23,7 @@ from promptregress.gate import evaluate_gate, evaluate_run_budgets
 from promptregress.history import append_history, load_history, make_run_record
 from promptregress.irt import load_run_report
 from promptregress.junit_xml import render_junit_xml
+from promptregress.loading import _dumps_with_decimals
 from promptregress.models import AssertionSpec, Case, CaseResult, CostEstimate, RunResult, Suite
 from promptregress.providers import MockProvider
 from promptregress.report import comparison_to_dict, render_html, render_run_json, run_to_dict
@@ -140,7 +141,11 @@ def test_default_dictionary_json_preserves_junit_half_even_time(
 ) -> None:
     run = _run("b", latency)
     file = tmp_path / "run.json"
-    for text in (json.dumps(run_to_dict(run)), render_run_json(run)):
+    for text in (
+        json.dumps(run_to_dict(run, exact_latency=False)),
+        _dumps_with_decimals(run_to_dict(run)),
+        render_run_json(run),
+    ):
         file.write_text(text, encoding="utf-8")
         restored = load_run_report(file)
         assert Fraction(restored.results[0].latency_ms) == Fraction(latency)

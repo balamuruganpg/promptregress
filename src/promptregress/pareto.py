@@ -64,7 +64,6 @@ from pathlib import Path
 from typing import Any
 
 from promptregress._numeric import format_fraction, mean_latency_number
-from promptregress.gate import _distinct_column_places
 from promptregress.history import is_history_record
 from promptregress.irt import run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
@@ -136,6 +135,7 @@ class ParetoRow:
     dominated_by: str | None
     exact_cost: Decimal | None = None
     exact_latency_ms: Fraction | None = None
+    exact_score: Fraction | None = None
 
 
 @dataclass(frozen=True)
@@ -281,7 +281,16 @@ def format_pareto(report: ParetoReport) -> str:
     """
     omitted = "none" if not report.omitted else ",".join(report.omitted)
     header = ("variant", "score", "cost", "latency", "frontier", "dominated_by")
-    score_places = _distinct_column_places([row.score for row in report.rows])
+    score_places = _faithful_places(
+        report.rows,
+        minimum=6,
+        present=lambda row: True,
+        render=_format_score,
+        identity=_score_identity,
+        matches=lambda row, text: float(text) == row.score,
+        distinguish_zero=True,
+    )
+    exact_scores = _score_numbers(report.rows, exact=True) if score_places is None else {}
     cost_places = _cost_places(report.rows)
     latency_places = _latency_places(report.rows)
     exact_latencies = _latency_numbers(report.rows, exact=True) if latency_places is None else {}
@@ -291,7 +300,12 @@ def format_pareto(report: ParetoReport) -> str:
             latency = str(exact_latencies[row.name]) if row.name in exact_latencies else "-"
         else:
             latency = _format_latency(row, latency_places)
-        body.append(_cells(row, score_places, _format_cost(row, cost_places), latency))
+        score = (
+            str(exact_scores[row.name])
+            if score_places is None
+            else _format_score(row, score_places)
+        )
+        body.append(_cells(row, score, _format_cost(row, cost_places), latency))
     widths = [len(column) for column in header]
     for cells in body:
         for index, cell in enumerate(cells):
@@ -316,13 +330,14 @@ def format_pareto(report: ParetoReport) -> str:
 def pareto_to_dict(report: ParetoReport, *, exact_costs: bool = True) -> dict[str, object]:
     """Map the report fields in display order, optionally retaining Decimal costs."""
     latencies = _latency_numbers(report.rows)
+    scores = _score_numbers(report.rows)
     return {
         "n": len(report.rows),
         "axes": list(report.axes),
         "omitted": list(report.omitted),
         "note": report.note,
         "variants": [
-            _variant_dict(row, latencies.get(row.name), exact_costs=exact_costs)
+            _variant_dict(row, scores[row.name], latencies.get(row.name), exact_costs=exact_costs)
             for row in report.rows
         ],
     }
@@ -341,12 +356,12 @@ def write_pareto_json(payload: Mapping[str, object], path: str | Path) -> None:
 
 
 def _variant_dict(
-    row: ParetoRow, latency: float | Decimal | None, *, exact_costs: bool
+    row: ParetoRow, score: float | Decimal, latency: float | Decimal | None, *, exact_costs: bool
 ) -> dict[str, object]:
     dominated = None if row.dominated_by is None else strip_unpaired_surrogates(row.dominated_by)
     return {
         "name": strip_unpaired_surrogates(row.name),
-        "score": row.score,
+        "score": score,
         "cost": row.exact_cost if exact_costs and row.exact_cost is not None else row.cost,
         "latency_ms": latency,
         "on_frontier": row.on_frontier,
@@ -354,10 +369,10 @@ def _variant_dict(
     }
 
 
-def _cells(row: ParetoRow, score_places: int, cost: str, latency: str) -> tuple[str, ...]:
+def _cells(row: ParetoRow, score: str, cost: str, latency: str) -> tuple[str, ...]:
     return (
         row.name.replace("\n", " "),
-        _format_number(row.score, score_places),
+        score,
         cost,
         latency,
         "yes" if row.on_frontier else "no",
@@ -365,10 +380,8 @@ def _cells(row: ParetoRow, score_places: int, cost: str, latency: str) -> tuple[
     )
 
 
-def _format_number(value: float | None, digits: int) -> str:
-    if value is None:
-        return "-"
-    return f"{value:.{digits}f}"
+def _format_score(row: ParetoRow, places: int) -> str:
+    return format_fraction(_score_identity(row), places)
 
 
 def _format_cost(row: ParetoRow, places: int | None) -> str:
@@ -451,12 +464,24 @@ def _latency_numbers(
         if _column_faithful(present, [str(value) for value in values], _latency_identity):
             return {row.name: value for row, value in zip(present, values, strict=True)}
 
-    identities = [_latency_identity(row) for row in present]
-    precision = 34
+    return _exact_axis_numbers(present, _latency_identity)
+
+
+def _score_numbers(rows: Sequence[ParetoRow], *, exact: bool = False) -> dict[str, float | Decimal]:
+    if not exact and _column_faithful(rows, [str(row.score) for row in rows], _score_identity):
+        return {row.name: row.score for row in rows}
+    return _exact_axis_numbers(rows, _score_identity)
+
+
+def _exact_axis_numbers(
+    rows: Sequence[ParetoRow], identity: Callable[[ParetoRow], Fraction]
+) -> dict[str, float | Decimal]:
+    identities = [identity(row) for row in rows]
+    precision = 80
     while True:
         values = [mean_latency_number(value, precision=precision) for value in identities]
-        if _column_faithful(present, [str(value) for value in values], _latency_identity):
-            return {row.name: value for row, value in zip(present, values, strict=True)}
+        if _column_faithful(rows, [str(value) for value in values], identity):
+            return {row.name: value for row, value in zip(rows, values, strict=True)}
         # Distinct repeating rationals can require more digits to remain distinct.
         precision *= 2
 
@@ -541,6 +566,10 @@ def _latency_identity(row: ParetoRow) -> Fraction:
     return Fraction(latency)
 
 
+def _score_identity(row: ParetoRow) -> Fraction:
+    return row.exact_score if row.exact_score is not None else Fraction(row.score)
+
+
 def _cost_matches(row: ParetoRow, text: str) -> bool:
     exact = row.exact_cost
     if exact is not None:
@@ -572,6 +601,7 @@ def _row(point: VariantPoint, *, on: bool, dominated_by: str | None) -> ParetoRo
         dominated_by=dominated_by,
         exact_cost=point.cost if isinstance(point.cost, Decimal) else None,
         exact_latency_ms=point.exact_latency_ms,
+        exact_score=point.exact_score,
     )
 
 

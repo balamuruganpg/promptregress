@@ -94,7 +94,7 @@ def test_two_10_308_latencies_sum_exactly() -> None:
     results = payload["results"]
     assert isinstance(results, list)
     assert [row["latency_ms"] for row in results] == [latency, latency]
-    assert payload["mean_latency_ms"] == float(latency)
+    assert payload["mean_latency_ms"] == latency
     comparison = _loads(
         render_json(compare_runs(_run(latency, latency), _run(latency, latency), n_boot=1))
     )

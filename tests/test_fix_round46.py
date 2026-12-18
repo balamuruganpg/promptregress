@@ -16,6 +16,7 @@ from promptregress.gate import evaluate_gate, evaluate_run_budgets
 from promptregress.history import append_history, load_history, make_run_record
 from promptregress.irt import load_run_report, run_from_dict
 from promptregress.junit_xml import render_junit_xml
+from promptregress.loading import _dumps_with_decimals
 from promptregress.models import AssertionSpec, Case, CaseResult, CostEstimate, RunResult, Suite
 from promptregress.providers import Completion, MockProvider, TokenUsage
 from promptregress.report import render_json, render_run_json, run_to_dict
@@ -145,7 +146,13 @@ def test_float_latency_round_trip_preserves_junit_rounding(tmp_path: Path) -> No
     run = _run([0.0025])
     output = "0123456789abcdef0123456789abcdef"
     run.results[0] = replace(run.results[0], output=output)
-    assert json.loads(json.dumps(run_to_dict(run)))["results"][0]["latency_ms"] == 0.0025
+    assert (
+        json.loads(json.dumps(run_to_dict(run, exact_latency=False)))["results"][0]["latency_ms"]
+        == 0.0025
+    )
+    assert _numbers(_dumps_with_decimals(run_to_dict(run)))["results"][0][
+        "latency_ms"
+    ] == Decimal.from_float(0.0025)
     path = tmp_path / "run.json"
     path.write_text(render_run_json(run), encoding="utf-8")
     loaded = load_run_report(path)

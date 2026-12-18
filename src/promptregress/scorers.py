@@ -270,7 +270,9 @@ def _score_assertions(
     weight_sum = sum(weight for _, _, weight in parts)
     if weight_sum <= 0:
         weighted = 0.0
-    elif math.isfinite(weight_sum) and any(not isinstance(value, float) for _, value, _ in parts):
+    elif math.isfinite(weight_sum) and any(
+        kind == "llm_judge" or not isinstance(value, float) for kind, value, _ in parts
+    ):
         numerator = sum(
             (_score_fraction(value) * Fraction(str(weight)) for _, value, weight in parts),
             Fraction(),
@@ -294,9 +296,9 @@ def _score_fraction(value: _Score) -> Fraction:
 
 
 def _mean_score(values: Sequence[_Score]) -> float | Fraction:
-    if any(not isinstance(value, float) for value in values):
-        return sum((_score_fraction(value) for value in values), Fraction()) / len(values)
-    return sum(float(value) for value in values) / len(values)
+    if len(values) == 1 and isinstance(values[0], float):
+        return values[0]
+    return sum((_score_fraction(value) for value in values), Fraction()) / len(values)
 
 
 def _score_at_pass_floor(value: _Score) -> float:

@@ -9,6 +9,7 @@ import pytest
 
 from promptregress.changepoint import CHANGEPOINT_NOTE
 from promptregress.cli import main
+from promptregress.loading import _dumps_with_decimals
 from promptregress.pareto import PARETO_NOTE, VariantPoint, format_pareto, pareto_frontier
 
 # Exact shifts binary64 cannot hold. Text must show that integer; JSON keeps the rounded float.
@@ -74,11 +75,11 @@ def _history(path: Path, scores: list[int] | list[float]) -> None:
             "timestamp": f"2026-01-01T00:00:{i:02}Z",
             "command": "run",
             "suite": "p",
-            "metrics": {"mean_score": score},
+            "metrics": {"mean_score": Decimal(score)},
         }
         for i, score in enumerate(scores)
     ]
-    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    path.write_text("".join(_dumps_with_decimals(row) + "\n" for row in rows), encoding="utf-8")
 
 
 def _write_run(path: Path, *, name: str, cost: str, latency: str) -> None:

@@ -12,6 +12,7 @@ from promptregress.cli import main
 from promptregress.gate import evaluate_gate
 from promptregress.irt import load_run_report
 from promptregress.junit_xml import render_junit_xml
+from promptregress.loading import _dumps_with_decimals
 from promptregress.models import CaseResult, RunResult
 from promptregress.report import write_run_json
 from promptregress.stats import compare_runs, paired_bootstrap_ci
@@ -140,11 +141,11 @@ def test_changepoint_is_invariant_under_exact_score_translations(
                 "timestamp": f"2026-01-01T00:00:{i:02}Z",
                 "command": "run",
                 "suite": "probe",
-                "metrics": {"mean_score": score},
+                "metrics": {"mean_score": Decimal(score)},
             }
             for i, score in enumerate(scores)
         ]
-        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        path.write_text("".join(_dumps_with_decimals(row) + "\n" for row in rows), encoding="utf-8")
         assert main(command) == 0
         result = json.loads(capsys.readouterr().out)
         assert tuple(

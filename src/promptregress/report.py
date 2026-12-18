@@ -802,15 +802,16 @@ def run_to_dict(
     aggregates would lose precision. Other float-backed latencies keep their
     historical JSON representation with their original numeric type recorded.
     ``exact_latency=True`` requests exact case latencies, totals and percentiles
-    for all finite inputs.
+    for all finite inputs. Exact values can be Decimal instances, supported by
+    the report JSON renderer. ``exact_latency=False`` retains the historical
+    aggregate formatting and binary64 case-latency marker for legacy consumers.
     """
-    default_latency = exact_latency is None
     if exact_latency is None:
         exact_latency = _needs_exact_latency(result)
     if exact_latency and any(not _is_finite_number(case.latency_ms) for case in result.results):
         raise ValueError("non-finite case latency is not JSON compliant")
     total_latency = (
-        result._total_latency_number(exact_float_value=default_latency)
+        result._total_latency_number(exact_float_value=True)
         if exact_latency
         else result.total_latency_ms
     )
@@ -821,7 +822,7 @@ def run_to_dict(
         "pass_rate": result.pass_rate,
         "total_latency_ms": total_latency,
         "mean_latency_ms": _run_mean_latency(
-            result, exact_latency=exact_latency, exact_float_value=default_latency
+            result, exact_latency=exact_latency, exact_float_value=exact_latency
         ),
         "p95_latency_ms": _json_latency_number(result._p95_latency_number())
         if exact_latency
@@ -850,11 +851,17 @@ def _needs_exact_latency(result: RunResult) -> bool:
         return False
     total = result._exact_total_latency_ms()
     mean = result.mean_latency_ms
+    p95 = result._p95_latency()
     return (
         abs(total) >= 2**53
         or total != result.total_latency_ms
-        or (isinstance(mean, Fraction) and fraction_to_float(mean) != mean)
-        or result._p95_latency() != result.p95_latency_ms
+        or total != Fraction(str(result.total_latency_ms))
+        or (
+            isinstance(mean, Fraction)
+            and (fraction_to_float(mean) != mean or Fraction(str(fraction_to_float(mean))) != mean)
+        )
+        or p95 != result.p95_latency_ms
+        or Fraction(p95) != Fraction(str(result.p95_latency_ms))
     )
 
 
@@ -1591,14 +1598,14 @@ def _text_judge_agreement(comparison: Comparison) -> list[str]:
     lines = ["judge_agreement:", JUDGE_AGREEMENT_DEFINITION]
     for item in comparison.judge_agreement:
         means = ",".join(
-            f"{label}:{mean:.6f}"
+            f"{label}:{_fmt_precise(mean)}"
             for label, mean in zip(item.labels, item.per_judge_mean, strict=True)
         )
         lines.append(
             f"- side={item.side} config={item.config_name} n_cases={item.n_cases} "
-            f"n_judges={item.n_judges} mean_pairwise_abs={item.mean_pairwise_abs:.6f} "
+            f"n_judges={item.n_judges} mean_pairwise_abs={_fmt_precise(item.mean_pairwise_abs)} "
             f"fleiss_kappa={_fmt_kappa(item.fleiss_kappa)} "
-            f"pass_threshold={item.pass_threshold:.6f} per_judge_mean={means}"
+            f"pass_threshold={_fmt_precise(item.pass_threshold)} per_judge_mean={means}"
         )
         lines.extend(f"  note: {note}" for note in item.notes)
     return lines
@@ -1685,12 +1692,12 @@ def _markdown_judge_agreement(comparison: Comparison) -> list[str]:
     ]
     for item in comparison.judge_agreement:
         means = "; ".join(
-            f"{_cell(label)} {mean:.6f}"
+            f"{_cell(label)} {_fmt_precise(mean)}"
             for label, mean in zip(item.labels, item.per_judge_mean, strict=True)
         )
         lines.append(
             f"| {item.side} | {_cell(item.config_name)} | {item.n_cases} | {item.n_judges} | "
-            f"{item.mean_pairwise_abs:.6f} | {_fmt_kappa(item.fleiss_kappa)} | {means} |"
+            f"{_fmt_precise(item.mean_pairwise_abs)} | {_fmt_kappa(item.fleiss_kappa)} | {means} |"
         )
     notes = [note for item in comparison.judge_agreement for note in item.notes]
     if notes:
@@ -1817,7 +1824,7 @@ def _html_judge_agreement_section(comparison: Comparison) -> list[str]:
     ]
     for item in comparison.judge_agreement:
         means = "; ".join(
-            f"{label} {mean:.6f}"
+            f"{label} {_fmt_precise(mean)}"
             for label, mean in zip(item.labels, item.per_judge_mean, strict=True)
         )
         lines.append(
@@ -1826,7 +1833,7 @@ def _html_judge_agreement_section(comparison: Comparison) -> list[str]:
             f"<td>{_html(item.config_name)}</td>"
             f'<td class="num">{item.n_cases}</td>'
             f'<td class="num">{item.n_judges}</td>'
-            f'<td class="num">{_num(item.mean_pairwise_abs)}</td>'
+            f'<td class="num">{_fmt_precise(item.mean_pairwise_abs)}</td>'
             f'<td class="num">{_html(_fmt_kappa(item.fleiss_kappa))}</td>'
             f"<td>{_html(means)}</td>"
             "</tr>"

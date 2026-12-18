@@ -162,8 +162,11 @@ def test_repeating_oversized_mean_exports_and_p95_stays_exact(
     ):
         assert metrics["mean_latency_ms"] == mean
         assert metrics["p95_latency_ms"] == p95
+    displayed = f"{mean:.6f}"
+    if Decimal(displayed) != mean:
+        displayed = str(mean)
     for render in (render_markdown, render_html, format_text):
-        assert f"{mean:.6f}" in render(comparison, verdict)
+        assert displayed in render(comparison, verdict)
 
 
 def test_huge_integer_latency_renders_in_text_and_html() -> None:

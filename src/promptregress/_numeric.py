@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Sequence
-from decimal import Context, Decimal, Inexact
+from decimal import ROUND_DOWN, Context, Decimal, Inexact
 from fractions import Fraction
 
 
@@ -60,7 +60,7 @@ def is_finite_number(value: int | float | Decimal) -> bool:
 
 
 def mean_latency_number(
-    value: float | Fraction, *, precision: int = 34, exact_float_value: bool = False
+    value: float | Fraction, *, precision: int = 80, exact_float_value: bool = False
 ) -> float | Decimal:
     """Keep exact means when they terminate, rounding repeating means once."""
     if isinstance(value, float):
@@ -68,10 +68,33 @@ def mean_latency_number(
     try:
         return exact_decimal_number(value, exact_float_value=exact_float_value)
     except ValueError:
-        numerator = Decimal(value.numerator)
-        # Retain differences as small as one unit in the numerator.
-        context = Context(prec=max(precision, numerator.adjusted() + 3))
-        return context.divide(numerator, Decimal(value.denominator))
+        numerator, denominator = Decimal(value.numerator), Decimal(value.denominator)
+        # Use a shared absolute resolution regardless of the reduced ratio's
+        # numerator or denominator, with relative precision for tiny means.
+        magnitude = Context(prec=1, rounding=ROUND_DOWN).divide(numerator, denominator).adjusted()
+        context = Context(prec=precision + max(0, magnitude + 1))
+        return context.divide(numerator, denominator)
+
+
+def sqrt_ratio(numerator: int, denominator: int) -> float:
+    """Round the square root of a nonnegative ratio directly to binary64."""
+    if not numerator:
+        return 0.0
+    # Locate the result's binade to determine its float spacing.
+    log_ratio = numerator.bit_length() - denominator.bit_length()
+    if (numerator << max(0, -log_ratio)) < (denominator << max(0, log_ratio)):
+        log_ratio -= 1
+    exponent = max(-1074, log_ratio // 2 - 52)
+    numerator <<= max(0, -2 * exponent)
+    denominator <<= max(0, 2 * exponent)
+
+    # Find the integer significand, then compare to the exact midpoint
+    # between it and its successor. Resolve exact ties toward even.
+    significand = math.isqrt(numerator // denominator)
+    midpoint_squared = denominator * (2 * significand + 1) ** 2
+    if 4 * numerator > midpoint_squared or (4 * numerator == midpoint_squared and significand % 2):
+        significand += 1
+    return math.ldexp(float(significand), exponent)
 
 
 def binary_units(values: Sequence[float | Fraction]) -> tuple[list[int], int]:

@@ -15,6 +15,7 @@ from promptregress.cli import main
 from promptregress.gate import evaluate_gate, evaluate_run_budgets
 from promptregress.irt import load_run_report
 from promptregress.junit_xml import render_junit_xml
+from promptregress.loading import _dumps_with_decimals
 from promptregress.models import CaseResult, RunResult
 from promptregress.pricing import ModelPrice, estimate_cost
 from promptregress.report import write_run_json
@@ -88,7 +89,11 @@ def test_changepoint_rounds_the_exact_subnormal_statistic(
     offset = -step if translate else 0.0
     scores = [0.0] * 6 + [step, 0.0]
     path.write_text(
-        "".join(json.dumps({"metrics": {"mean_score": score + offset}}) + "\n" for score in scores),
+        "".join(
+            _dumps_with_decimals({"metrics": {"mean_score": Decimal.from_float(score + offset)}})
+            + "\n"
+            for score in scores
+        ),
         encoding="utf-8",
     )
 

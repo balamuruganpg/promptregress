@@ -3,6 +3,7 @@
 import json
 import math
 import sys
+from decimal import Decimal
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -12,6 +13,7 @@ from promptregress.cli import main
 from promptregress.gate import evaluate_gate
 from promptregress.irt import load_run_report
 from promptregress.junit_xml import render_junit_xml
+from promptregress.loading import _dumps_with_decimals
 from promptregress.models import CaseResult, RunResult
 from promptregress.power import load_report_effect
 from promptregress.report import write_json, write_run_json
@@ -73,8 +75,9 @@ def test_changepoint_permutation_p_value_ignores_common_offset(
     values = [high] * 4 + [low] * 4
     path = tmp_path / "scores.jsonl"
     for offset in (0.0, low):
-        rows = ({"metrics": {"mean_score": value - offset}} for value in values)
-        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        # Publish the exact binary64 observations used in this translation test.
+        rows = ({"metrics": {"mean_score": Decimal.from_float(value - offset)}} for value in values)
+        path.write_text("".join(_dumps_with_decimals(row) + "\n" for row in rows), encoding="utf-8")
 
         assert main(["changepoint", "--file", str(path), "--permutations", "99", "--json"]) == 0
         captured = capsys.readouterr()

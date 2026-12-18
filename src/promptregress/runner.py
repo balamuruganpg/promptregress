@@ -7,7 +7,13 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from fractions import Fraction
 
-from promptregress._numeric import fraction_to_float, is_finite_number, terminating_decimal
+from promptregress._numeric import (
+    binary_units,
+    fraction_to_float,
+    is_finite_number,
+    sqrt_ratio,
+    terminating_decimal,
+)
 from promptregress.cache import ResponseCache
 from promptregress.models import Case, CaseResult, RunResult, Suite
 from promptregress.providers import (
@@ -20,6 +26,7 @@ from promptregress.providers import (
 from promptregress.scorers import (
     GRADED_MEAN_FLOOR,
     ScoringContext,
+    _mean_score,
     _score_at_pass_floor,
     ensemble_judge_scores,
     score_case,
@@ -310,21 +317,14 @@ def _aggregate_samples(samples: Sequence[CaseResult]) -> CaseResult:
     """
     count = len(samples)
     scores = [sample.score for sample in samples]
-    mean = sum(scores) / count
-    if any(sample._exact_score is not None for sample in samples):
-        exact_mean = (
-            sum(
-                (
-                    sample._exact_score
-                    if sample._exact_score is not None
-                    else Fraction(str(sample.score))
-                    for sample in samples
-                ),
-                Fraction(),
-            )
-            / count
+    mean = _score_at_pass_floor(
+        _mean_score(
+            [
+                sample._exact_score if sample._exact_score is not None else sample.score
+                for sample in samples
+            ]
         )
-        mean = _score_at_pass_floor(exact_mean)
+    )
     errors = [
         f"sample {index}: {sample.error}" for index, sample in enumerate(samples) if sample.error
     ]
@@ -375,20 +375,18 @@ def _mean_scores(samples: Sequence[CaseResult]) -> dict[str, float]:
             if key not in seen:
                 seen.add(key)
                 keys.append(key)
-    count = len(samples)
     means: dict[str, float] = {}
     for key in keys:
-        if any(key in sample._exact_scores for sample in samples):
-            total = sum(
-                (
-                    sample._exact_scores.get(key, Fraction(str(sample.scores.get(key, 0.0))))
+        means[key] = _score_at_pass_floor(
+            _mean_score(
+                [
+                    sample._exact_scores[key]
+                    if key in sample._exact_scores
+                    else sample.scores.get(key, 0.0)
                     for sample in samples
-                ),
-                Fraction(),
+                ]
             )
-            means[key] = _score_at_pass_floor(total / count)
-        else:
-            means[key] = sum(sample.scores.get(key, 0.0) for sample in samples) / count
+        )
     return means
 
 
@@ -420,8 +418,7 @@ def _population_sd(values: Sequence[float]) -> float:
     count = len(values)
     if count == 0:
         return 0.0
-    mean = sum(values) / count
-    variance = sum((value - mean) ** 2 for value in values) / count
-    if variance < 0.0:
-        variance = 0.0
-    return math.sqrt(variance)
+    units, denominator = binary_units(values)
+    total = sum(units)
+    variance_numerator = count * sum(unit**2 for unit in units) - total**2
+    return sqrt_ratio(variance_numerator, (count * denominator) ** 2)
