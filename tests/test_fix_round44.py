@@ -209,7 +209,8 @@ def test_calibrate_extreme_labels_exports_finite_json(
     assert "pearson=1.000000" in stdout
     saved = output.read_text()
     assert stdout.partition("\n{")[2] == saved[1:]
-    assert _strict(saved)["mae"] == Decimal(str(magnitude))
+    # The two published row errors average to magnitude minus a quarter.
+    assert Fraction(_strict(saved)["mae"]) == Fraction(str(magnitude)) - Fraction(1, 4)
 
 
 def test_calibration_handles_subnormal_correlation_and_oversized_mean_error() -> None:

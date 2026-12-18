@@ -241,7 +241,8 @@ def _score_output(
     weights: Mapping[str, float] | None = None,
 ) -> CaseResult:
     # A fresh context per case keeps judge notes from crossing cases or threads.
-    scored = score_case(case, output, context=ScoringContext(judge=judge), weights=weights)
+    context = ScoringContext(judge=judge)
+    scored = score_case(case, output, context=context, weights=weights)
     scores, score, passed = scored
     error = "; ".join(scored.notes) if scored.notes else None
     return CaseResult(
@@ -267,6 +268,7 @@ def _score_output(
         input_length=len(case.input),
         _exact_score=scored._exact_score,
         _exact_scores=scored._exact_scores,
+        _exact_judge_scores=tuple(context._exact_judge_scores),
     )
 
 
@@ -398,11 +400,19 @@ def _mean_judge_scores(samples: Sequence[CaseResult]) -> tuple[tuple[str, float]
     labels = tuple(label for label, _score in panels[0])
     if any(tuple(label for label, _score in panel) != labels for panel in panels):
         return ()
-    count = float(len(panels))
-    return tuple(
-        (label, sum(panel[index][1] for panel in panels) / count)
-        for index, label in enumerate(labels)
-    )
+    means: list[tuple[str, float]] = []
+    for index, label in enumerate(labels):
+        total = sum(
+            (
+                sample._exact_judge_scores[index]
+                if sample._exact_judge_scores
+                else Fraction(str(sample.judge_scores[index][1]))
+                for sample in samples
+            ),
+            Fraction(),
+        )
+        means.append((label, _score_at_pass_floor(total / len(panels))))
+    return tuple(means)
 
 
 def _population_sd(values: Sequence[float]) -> float:

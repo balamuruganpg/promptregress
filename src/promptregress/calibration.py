@@ -189,9 +189,9 @@ def _mean_absolute_error(
     average = total / len(left)
     # The public numerical API also accepts arbitrary finite floats. Preserve
     # its exact binary overflow result for errors larger than binary64.
-    scores = [*left, *right]
+    scores: list[float | Decimal] = [*left, *right]
     if all(isinstance(score, float) for score in scores) and any(
-        abs(score) > sys.float_info.max / 2 for score in scores
+        abs(float(score)) > sys.float_info.max / 2 for score in scores
     ):
         binary_total = sum(
             (abs(Fraction(a) - Fraction(b)) for a, b in zip(left, right, strict=True)), Fraction()
@@ -199,14 +199,6 @@ def _mean_absolute_error(
         binary_average = binary_total / len(left)
         if binary_average > sys.float_info.max:
             average = binary_average
-    # Retain the established float reporting for multi-row diagnostics on
-    # extreme numerical labels that themselves fit the published float format.
-    if (
-        len(left) > 1
-        and 2**53 <= average <= sys.float_info.max
-        and all(decimal_spelling(score) == decimal_spelling(float(score)) for score in scores)
-    ):
-        return fraction_to_float(average)
     try:
         return exact_decimal_number(average)
     except ValueError:

@@ -46,6 +46,7 @@ from promptregress.gate import _column_places, _fmt_at
 from promptregress.loading import _JSONFloat as _ReportFloat
 from promptregress.loading import loads_strict_json, strip_utf8_bom_text
 from promptregress.models import CaseResult, CostEstimate, RunResult
+from promptregress.scorers import EXACT_KINDS, EXACT_PASS_FLOOR, GRADED_MEAN_FLOOR
 
 _A_MIN = 0.05
 _A_MAX = 5.0
@@ -583,7 +584,7 @@ def _case_result(item: object, label: str, index: int) -> CaseResult:
         raise ValueError(f"{label}: results[{index}] is missing {exc.args[0]}") from exc
     if not isinstance(case_id, str):
         raise ValueError(f"{label}: results[{index}].case_id must be a string")
-    score_value = _require_finite(score, f"{label}: results[{index}].score")
+    score_value = _report_score(score, f"{label}: results[{index}].score")
     if not isinstance(passed, bool):
         raise ValueError(f"{label}: results[{index}].passed must be a boolean")
     output = item.get("output", "")
@@ -596,8 +597,13 @@ def _case_result(item: object, label: str, index: int) -> CaseResult:
     for key, value in raw_scores.items():
         if not isinstance(key, str):
             raise ValueError(f"{label}: results[{index}].scores must map strings to numbers")
-        scores[key] = _require_finite(value, f"{label}: results[{index}].scores")
-    latency_ms = _case_latency(item.get("latency_ms", 0.0), f"{label}: results[{index}].latency_ms")
+        floor = EXACT_PASS_FLOOR if key in EXACT_KINDS else GRADED_MEAN_FLOOR
+        scores[key] = _report_score(value, f"{label}: results[{index}].scores", floor=floor)
+    latency_ms = _case_latency(
+        item.get("latency_ms", 0.0),
+        f"{label}: results[{index}].latency_ms",
+        binary64=_optional_bool(item, "latency_ms_binary64", label, index),
+    )
     error = item.get("error")
     if error is not None and not isinstance(error, str):
         raise ValueError(f"{label}: results[{index}].error must be a string or null")
@@ -632,7 +638,9 @@ def _case_result(item: object, label: str, index: int) -> CaseResult:
     )
 
 
-def _case_latency(value: object, label: str) -> int | float | Decimal:
+def _case_latency(value: object, label: str, *, binary64: bool = False) -> int | float | Decimal:
+    if binary64:
+        return _require_finite(value, label)
     if isinstance(value, _ReportFloat):
         try:
             value = value.case_latency_number()
@@ -744,7 +752,7 @@ def _optional_judge_scores(
                 f"{label}: results[{index}].judge_scores entries must be [label, score]"
             )
         parsed.append(
-            (entry[0], _require_finite(entry[1], f"{label}: results[{index}].judge_scores"))
+            (entry[0], _report_score(entry[1], f"{label}: results[{index}].judge_scores"))
         )
     return tuple(parsed)
 
@@ -814,6 +822,14 @@ def _require_finite(value: object, label: str) -> float:
     if not math.isfinite(number):
         raise ValueError(f"{label} must be a finite number")
     return number
+
+
+def _report_score(value: object, label: str, *, floor: float = GRADED_MEAN_FLOOR) -> float:
+    rounded = _require_finite(value, label)
+    if isinstance(value, _ReportFloat) and rounded == floor:
+        if decimal_from_json_number(value.source) < Decimal(str(floor)):
+            return math.nextafter(rounded, -math.inf)
+    return rounded
 
 
 def _check_int(value: int, label: str) -> None:

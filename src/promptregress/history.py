@@ -102,7 +102,7 @@ def make_run_record(
         "metrics": {
             "mean_score": result.mean_score,
             "pass_rate": result.pass_rate,
-            "mean_latency_ms": mean_latency_number(result.mean_latency_ms),
+            "mean_latency_ms": mean_latency_number(result.mean_latency_ms, exact_float_value=True),
             "p95_latency_ms": result._p95_latency_number(),
             "total_tokens": result.total_tokens,
             "n_cases": result.n_cases,
@@ -136,7 +136,9 @@ def make_compare_record(
         "losses": comparison.losses,
         "ties": comparison.ties,
         "gate_passed": gate_passed,
-        "mean_latency_ms": mean_latency_number(comparison.candidate.mean_latency_ms),
+        "mean_latency_ms": mean_latency_number(
+            comparison.candidate.mean_latency_ms, exact_float_value=True
+        ),
         "p95_latency_ms": comparison.candidate._p95_latency_number(),
         "total_tokens": comparison.candidate.total_tokens,
         "n_cases": comparison.candidate.n_cases,

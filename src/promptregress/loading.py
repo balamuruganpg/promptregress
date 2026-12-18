@@ -493,7 +493,7 @@ class _JSONFloat(float):
     def latency_number(self) -> float | Decimal:
         """Restore exact latency spellings that would change in binary64."""
         exact = decimal_from_json_number(self.source)
-        if not self.has_exact_latency() and exact == Decimal(str(float(self))):
+        if not self.has_exact_latency() and exact == Decimal.from_float(self):
             return float(self)
         return exact
 

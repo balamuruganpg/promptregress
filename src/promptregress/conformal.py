@@ -186,7 +186,7 @@ def format_conformal(result: ConformalResult) -> list[str]:
         f"n={result.n}",
         f"threshold={_fmt_threshold(result.threshold)}",
         f"guaranteed_bound={_fmt_precise(result.guaranteed_bound)}",
-        f"empirical_error={result.empirical_error_rate:.6f}",
+        f"empirical_error={_fmt_precise(result.empirical_error_rate)}",
     ]
 
 

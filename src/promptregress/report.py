@@ -6,6 +6,7 @@ import math
 from collections import Counter
 from collections.abc import Sequence
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -797,29 +798,31 @@ def run_to_dict(
 ) -> dict[str, Any]:
     """Map a run to report fields, preserving exact costs and latency inputs.
 
-    By default, ordinary float-backed latencies keep their historical JSON
-    representation, and exact inputs or large totals retain full precision.
+    By default, use exact latency serialization when the ordinary numeric
+    aggregates would lose precision. Other float-backed latencies keep their
+    historical JSON representation with their original numeric type recorded.
     ``exact_latency=True`` requests exact case latencies, totals and percentiles
     for all finite inputs.
     """
+    default_latency = exact_latency is None
     if exact_latency is None:
-        exact_latency = (
-            any(
-                isinstance(case.latency_ms, Decimal) or abs(case.latency_ms) >= 2**53
-                for case in result.results
-            )
-            or abs(result.total_latency_ms) >= 2**53
-        )
+        exact_latency = _needs_exact_latency(result)
     if exact_latency and any(not _is_finite_number(case.latency_ms) for case in result.results):
         raise ValueError("non-finite case latency is not JSON compliant")
-    total_latency = result._total_latency_number() if exact_latency else result.total_latency_ms
+    total_latency = (
+        result._total_latency_number(exact_float_value=default_latency)
+        if exact_latency
+        else result.total_latency_ms
+    )
     payload: dict[str, Any] = {
         "suite_name": result.suite_name,
         "config_name": result.config_name,
         "mean_score": result.mean_score,
         "pass_rate": result.pass_rate,
         "total_latency_ms": total_latency,
-        "mean_latency_ms": _run_mean_latency(result, exact_latency=exact_latency),
+        "mean_latency_ms": _run_mean_latency(
+            result, exact_latency=exact_latency, exact_float_value=default_latency
+        ),
         "p95_latency_ms": _json_latency_number(result._p95_latency_number())
         if exact_latency
         else result.p95_latency_ms,
@@ -837,7 +840,27 @@ def run_to_dict(
     return payload
 
 
-def _run_mean_latency(result: RunResult, *, exact_latency: bool) -> float | Decimal:
+def _needs_exact_latency(result: RunResult) -> bool:
+    if any(
+        isinstance(case.latency_ms, Decimal) or abs(case.latency_ms) >= 2**53
+        for case in result.results
+    ):
+        return True
+    if any(not _is_finite_number(case.latency_ms) for case in result.results):
+        return False
+    total = result._exact_total_latency_ms()
+    mean = result.mean_latency_ms
+    return (
+        abs(total) >= 2**53
+        or total != result.total_latency_ms
+        or (isinstance(mean, Fraction) and fraction_to_float(mean) != mean)
+        or result._p95_latency() != result.p95_latency_ms
+    )
+
+
+def _run_mean_latency(
+    result: RunResult, *, exact_latency: bool, exact_float_value: bool
+) -> float | Decimal:
     value = result.mean_latency_ms
     # Plain dictionaries have historically kept float-backed latencies JSON-serializable.
     if not exact_latency and not isinstance(value, float):
@@ -849,7 +872,7 @@ def _run_mean_latency(result: RunResult, *, exact_latency: bool) -> float | Deci
             rounded = fraction_to_float(value)
             if rounded and math.isfinite(rounded):
                 return rounded
-    return mean_latency_number(value)
+    return mean_latency_number(value, exact_float_value=exact_float_value)
 
 
 def _pooled_config_names(reports: Sequence[Sequence[str]]) -> list[list[str]]:
@@ -1165,7 +1188,7 @@ def _html_case_group(
     *,
     index: int,
     drift: float | None,
-    latency: float | Decimal | None,
+    latency: int | float | Decimal | None,
     latency_rank: int | None,
     case_input: str,
     colspan: int,
@@ -1174,7 +1197,9 @@ def _html_case_group(
     diff_text = _fmt_vs_zero(row.diff)
     drift_text = "" if drift is None else _fmt_vs_zero(drift)
     drift_sort = "" if drift is None else repr(drift)
-    latency_text = "" if latency is None else _fmt_precise(latency)
+    latency_text = (
+        "" if latency is None else _fmt_precise(_json_exact_latency(latency, exact_float=True))
+    )
     failure = "true" if not row.candidate_passed else "false"
     tags_attr = _html(json.dumps(list(row.tags)))
     search_attr = _html(f"{row.case_id} {case_input}")
@@ -1291,6 +1316,15 @@ def _case_result_to_dict(result: CaseResult, *, exact_latency: bool) -> dict[str
     }
     if result.judge_scores:
         payload["judge_scores"] = [[label, score] for label, score in result.judge_scores]
+    if (
+        not exact_latency
+        and isinstance(result.latency_ms, float)
+        and math.isfinite(result.latency_ms)
+        and Decimal.from_float(result.latency_ms) != Decimal(str(result.latency_ms))
+    ):
+        # json.dumps uses the shortest float spelling. Preserve the recorded
+        # binary value when this dictionary is subsequently loaded from JSON.
+        payload["latency_ms_binary64"] = True
     if result.case_input:
         payload["input_length"] = len(result.case_input)
     elif result.input_length is not None:

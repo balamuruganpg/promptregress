@@ -151,6 +151,7 @@ class CaseResult:
     input_length: int | None = None
     _exact_score: Fraction | None = field(default=None, repr=False, compare=False)
     _exact_scores: dict[str, Fraction] = field(default_factory=dict, repr=False, compare=False)
+    _exact_judge_scores: tuple[Fraction, ...] = field(default=(), repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -232,9 +233,11 @@ class RunResult:
     def _exact_total_latency_ms(self) -> Fraction:
         return sum((Fraction(result.latency_ms) for result in self.results), Fraction())
 
-    def _total_latency_number(self) -> float | Decimal:
+    def _total_latency_number(self, *, exact_float_value: bool = False) -> float | Decimal:
         if all(is_finite_number(case.latency_ms) for case in self.results):
-            return exact_decimal_number(self._exact_total_latency_ms())
+            return exact_decimal_number(
+                self._exact_total_latency_ms(), exact_float_value=exact_float_value
+            )
         return self.total_latency_ms
 
     @property

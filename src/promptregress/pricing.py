@@ -139,8 +139,13 @@ def cost_delta(
     after = candidate.decimal_usd if exact_costs else Decimal(str(candidate.usd))
     if before is not None and after is not None and before.is_finite() and after.is_finite():
         exact = Fraction(after) - Fraction(before)
-        if exact_costs:
-            return exact_decimal_number(exact), note
+        decimal_amounts = (
+            isinstance(baseline.usd, Decimal)
+            or isinstance(candidate.usd, Decimal)
+            or (exact_costs and (baseline.exact_usd is not None or candidate.exact_usd is not None))
+        )
+        if exact_costs or decimal_amounts:
+            return exact_decimal_number(exact, exact_float_value=decimal_amounts), note
         rounded = fraction_to_float(exact)
         if abs(exact) > sys.float_info.max or (rounded == 0.0 and exact):
             return terminating_decimal(exact), note

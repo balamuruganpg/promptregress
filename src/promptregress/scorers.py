@@ -99,6 +99,7 @@ class ScoringContext:
     judge: Provider | None = None
     notes: list[str] = field(default_factory=list)
     details: list[dict[str, Any]] = field(default_factory=list)
+    _exact_judge_scores: list[Fraction] = field(default_factory=list, repr=False, compare=False)
 
 
 class ScoreOutcome(tuple[dict[str, float], float, bool]):
@@ -1048,7 +1049,7 @@ def _llm_judge_ensemble(output: str, case: Case, assertion: AssertionSpec) -> fl
         if error is not None:
             _record_judge_failure(case, error, raw, label=spec.label)
     mean = _mean_score(scores)
-    _record_ensemble(case, rows, _score_at_pass_floor(mean))
+    _record_ensemble(case, rows, scores, _score_at_pass_floor(mean))
     return mean
 
 
@@ -1244,7 +1245,9 @@ def _score_configured_judge(
         return 0.0, exc.message, recorded
 
 
-def _record_ensemble(case: Case, rows: list[dict[str, Any]], mean: float) -> None:
+def _record_ensemble(
+    case: Case, rows: list[dict[str, Any]], scores: Sequence[_Score], mean: float
+) -> None:
     detail: dict[str, Any] = {
         "kind": "llm_judge_ensemble",
         "case_id": case.id,
@@ -1255,6 +1258,7 @@ def _record_ensemble(case: Case, rows: list[dict[str, Any]], mean: float) -> Non
     ctx = _SCORING_CONTEXT.get()
     if ctx is not None:
         ctx.details.append(detail)
+        ctx._exact_judge_scores.extend(_score_fraction(score) for score in scores)
 
 
 def ensemble_judge_scores(

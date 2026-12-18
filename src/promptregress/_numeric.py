@@ -38,10 +38,14 @@ def terminating_decimal(value: Fraction) -> Decimal:
         raise ValueError("value has no exact finite decimal representation") from exc
 
 
-def exact_decimal_number(value: Fraction) -> float | Decimal:
+def exact_decimal_number(value: Fraction, *, exact_float_value: bool = False) -> float | Decimal:
     """Keep a float when its JSON spelling represents the exact value."""
     rounded = fraction_to_float(value)
-    if math.isfinite(rounded) and Fraction(str(rounded)) == value:
+    if (
+        math.isfinite(rounded)
+        and Fraction(str(rounded)) == value
+        and (not exact_float_value or rounded == value)
+    ):
         return rounded
     return terminating_decimal(value)
 
@@ -55,12 +59,14 @@ def is_finite_number(value: int | float | Decimal) -> bool:
     return math.isfinite(value)
 
 
-def mean_latency_number(value: float | Fraction, *, precision: int = 34) -> float | Decimal:
+def mean_latency_number(
+    value: float | Fraction, *, precision: int = 34, exact_float_value: bool = False
+) -> float | Decimal:
     """Keep exact means when they terminate, rounding repeating means once."""
     if isinstance(value, float):
         return value
     try:
-        return exact_decimal_number(value)
+        return exact_decimal_number(value, exact_float_value=exact_float_value)
     except ValueError:
         numerator = Decimal(value.numerator)
         # Retain differences as small as one unit in the numerator.
