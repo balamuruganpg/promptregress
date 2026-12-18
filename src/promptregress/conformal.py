@@ -170,7 +170,7 @@ def conformal_to_dict(result: ConformalResult) -> dict[str, object]:
     else:
         threshold = None
     return {
-        "alpha": result.alpha,
+        "alpha": _replay_alpha(result),
         "n": result.n,
         "threshold": threshold,
         "guaranteed_bound": result.guaranteed_bound,
@@ -182,12 +182,23 @@ def format_conformal(result: ConformalResult) -> list[str]:
     """Human lines for a conformal block (no trailing blank)."""
     return [
         "conformal",
-        f"alpha={_fmt_precise(result.alpha)}",
+        f"alpha={_fmt_precise(_replay_alpha(result))}",
         f"n={result.n}",
         f"threshold={_fmt_threshold(result.threshold)}",
         f"guaranteed_bound={_fmt_precise(result.guaranteed_bound)}",
         f"empirical_error={result.empirical_error_rate:.6f}",
     ]
+
+
+def _replay_alpha(result: ConformalResult) -> _Number:
+    """Keep the fitted rank when a printed float alpha is read as a Decimal."""
+    alpha = result.alpha
+    if isinstance(alpha, float):
+        if _allowed_tail_count(result.n, decimal_spelling(alpha)) != _allowed_tail_count(
+            result.n, alpha
+        ):
+            return Decimal.from_float(alpha)
+    return alpha
 
 
 def _fail_threshold(fail_scores: list[_Number], alpha: _Number) -> _Number:

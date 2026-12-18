@@ -113,6 +113,7 @@ class ScoreOutcome(tuple[dict[str, float], float, bool]):
     notes: tuple[str, ...]
     details: tuple[dict[str, Any], ...]
     _exact_score: Fraction | None
+    _exact_scores: dict[str, Fraction]
 
     def __new__(
         cls,
@@ -122,11 +123,13 @@ class ScoreOutcome(tuple[dict[str, float], float, bool]):
         notes: tuple[str, ...] = (),
         details: tuple[dict[str, Any], ...] = (),
         exact_score: Fraction | None = None,
+        exact_scores: dict[str, Fraction] | None = None,
     ) -> "ScoreOutcome":
         outcome = tuple.__new__(cls, (scores, score, passed))
         outcome.notes = notes
         outcome.details = details
         outcome._exact_score = exact_score
+        outcome._exact_scores = {} if exact_scores is None else exact_scores
         return outcome
 
     def __repr__(self) -> str:
@@ -223,12 +226,15 @@ def score_case(
     token = _SCORING_CONTEXT.set(ctx)
     try:
         exact_score = None
+        exact_scores: dict[str, Fraction] = {}
         if not case.assertions:
             scores: dict[str, float] = {}
             weighted = 0.0
             passed = False
         else:
-            scores, weighted, passed, exact_score = _score_assertions(case, output, weights)
+            scores, weighted, passed, exact_score, exact_scores = _score_assertions(
+                case, output, weights
+            )
         return ScoreOutcome(
             scores,
             weighted,
@@ -236,6 +242,7 @@ def score_case(
             notes=tuple(ctx.notes[note_start:]),
             details=tuple(ctx.details[detail_start:]),
             exact_score=exact_score,
+            exact_scores=exact_scores,
         )
     finally:
         _SCORING_CONTEXT.reset(token)
@@ -245,7 +252,7 @@ def _score_assertions(
     case: Case,
     output: str,
     weights: Mapping[str, float] | None = None,
-) -> tuple[dict[str, float], float, bool, Fraction | None]:
+) -> tuple[dict[str, float], float, bool, Fraction | None, dict[str, Fraction]]:
     parts: list[tuple[str, _Score, float]] = []
     buckets: dict[str, list[_Score]] = {}
     for assertion in case.assertions:
@@ -255,7 +262,9 @@ def _score_assertions(
         effective = assertion.weight * _scorer_weight(assertion.kind, weights)
         parts.append((assertion.kind, value, effective))
         buckets.setdefault(assertion.kind, []).append(value)
-    scores = {kind: _score_at_pass_floor(_mean_score(values)) for kind, values in buckets.items()}
+    means = {kind: _mean_score(values) for kind, values in buckets.items()}
+    scores = {kind: _score_at_pass_floor(value) for kind, value in means.items()}
+    exact_scores = {kind: value for kind, value in means.items() if isinstance(value, Fraction)}
     exact_score = None
     weight_sum = sum(weight for _, _, weight in parts)
     if weight_sum <= 0:
@@ -276,7 +285,7 @@ def _score_assertions(
         passed = exact_ok and weighted >= GRADED_MEAN_FLOOR
     else:
         passed = exact_ok
-    return scores, weighted, passed, exact_score
+    return scores, weighted, passed, exact_score, exact_scores
 
 
 def _score_fraction(value: _Score) -> Fraction:
@@ -912,7 +921,7 @@ def _parse_judge_score(text: str) -> float | Decimal:
 
 
 def _bare_unit_score(token: str) -> float | Decimal:
-    """Keep the original digits for scores within float's nonzero range."""
+    """Keep the original digits even when a positive score underflows a float."""
     try:
         number = Decimal(token)
     except InvalidOperation as exc:
@@ -924,7 +933,7 @@ def _bare_unit_score(token: str) -> float | Decimal:
     if not number.is_finite() or not 0 <= number <= 1:
         raise ValueError(f"score {token} is outside [0, 1]")
     rounded = float(number)
-    return rounded if rounded == 0.0 or decimal_spelling(rounded) == number else number
+    return rounded if decimal_spelling(rounded) == number else number
 
 
 def _judge_prompt(case: Case, output: str, rubric: str) -> str:

@@ -9,7 +9,7 @@ import sys
 from bisect import bisect_left
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -384,6 +384,94 @@ def loads_strict_json(text: str, *, parse_float: Callable[[str], object] = float
     return json.loads(text, object_pairs_hook=_strict_object_pairs, parse_float=parse_float)
 
 
+def _loads_suite_json(text: str, *, jsonl: bool = False) -> Any:
+    """Retain source numbers for JSON Schema without changing other scorer arguments."""
+    sources: dict[int, tuple[float, str]] = {}
+
+    def parse_float(token: str) -> float:
+        value = float(token)
+        # Keep the float alive even if a parsed field is discarded.
+        sources[id(value)] = (value, token)
+        return value
+
+    data = loads_strict_json(text, parse_float=parse_float)
+    _restore_schema_numbers(data, sources, jsonl=jsonl)
+    return data
+
+
+def _restore_schema_numbers(
+    data: Any, sources: dict[int, tuple[float, str]], *, jsonl: bool = False
+) -> None:
+    cases = [data] if jsonl else data.get("cases") if isinstance(data, dict) else None
+    if not isinstance(cases, list):
+        return
+    for case in cases:
+        assertions = case.get("assertions") if isinstance(case, dict) else None
+        if not isinstance(assertions, list):
+            continue
+        for assertion in assertions:
+            if isinstance(assertion, dict) and assertion.get("kind") == "json_schema":
+                _restore_schema_floats(assertion.get("value"), sources)
+
+
+def _restore_schema_floats(schema: Any, sources: dict[int, tuple[float, str]]) -> None:
+    """Restore nested schema numbers, including enum objects and arrays."""
+    # json.loads accepts schemas deeper than a recursive Python walk.
+    pending = [schema]
+    seen: set[int] = set()
+    while pending:
+        node = pending.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if not isinstance(node, (dict, list)):
+            continue
+        items = node.items() if isinstance(node, dict) else enumerate(node)
+        for key, value in items:
+            if isinstance(value, (dict, list)):
+                pending.append(value)
+            elif isinstance(value, float) and id(value) in sources:
+                try:
+                    exact = decimal_from_json_number(sources[id(value)][1])
+                except InvalidOperation as exc:
+                    raise ValueError("schema number is outside Decimal's exponent range") from exc
+                if exact != Decimal(str(value)):
+                    node[key] = exact
+
+
+class _SuiteYAMLLoader(_StrictLoader):
+    """Keep decimal scalar spellings for schema values written by synth."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.float_sources: dict[int, tuple[float, str]] = {}
+
+    def construct_suite_float(self, node: yaml.ScalarNode) -> float:
+        value: float = self.construct_yaml_float(node)
+        token = node.value.replace("_", "")
+        # YAML also has sexagesimal floats and special infinity/NaN tokens.
+        if ":" not in token and token.lower().lstrip("+-") not in {".inf", ".nan"}:
+            self.float_sources[id(value)] = (value, token)
+        return value
+
+
+_SuiteYAMLLoader.add_constructor("tag:yaml.org,2002:float", _SuiteYAMLLoader.construct_suite_float)
+
+
+def _loads_suite_yaml(text: str) -> Any:
+    loader = _SuiteYAMLLoader(text)
+    try:
+        data = loader.get_single_data()
+        _restore_schema_numbers(data, loader.float_sources)
+        return data
+    finally:
+        loader.dispose()
+
+
+def _represent_decimal(dumper: yaml.SafeDumper, data: Decimal) -> yaml.Node:
+    return dumper.represent_scalar("tag:yaml.org,2002:float", str(data))
+
+
 _EXACT_LATENCY_EXPONENT = "e+0"
 _DECIMAL_MARKER = re.compile(r'"[0-9a-f]{32}"')
 
@@ -512,7 +600,7 @@ def loads_strict_yaml(
 def _load_json(path: Path) -> Suite:
     text = _read_text(path)
     try:
-        data = loads_strict_json(text)
+        data = _loads_suite_json(text)
     except RecursionError as exc:
         raise SuiteError(f"Malformed JSON in {path}: document is too deeply nested") from exc
     except ValueError as exc:
@@ -529,7 +617,7 @@ def _load_json(path: Path) -> Suite:
 def _load_yaml(path: Path) -> Suite:
     text = _read_text(path, yaml_comments=True)
     try:
-        data = loads_strict_yaml(text)
+        data = _loads_suite_yaml(text)
     except RecursionError as exc:
         raise SuiteError(f"Malformed YAML in {path}: document is too deeply nested") from exc
     except yaml.YAMLError as exc:
@@ -549,7 +637,7 @@ def _load_jsonl(path: Path) -> Suite:
         if not line.strip():
             continue
         try:
-            raw = loads_strict_json(line)
+            raw = _loads_suite_json(line, jsonl=True)
         except RecursionError as exc:
             raise SuiteError(
                 f"Malformed JSONL in {path} at line {line_number}: document is too deeply nested"

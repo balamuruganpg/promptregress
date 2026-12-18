@@ -168,7 +168,7 @@ def pearson(left: Sequence[float | Decimal], right: Sequence[float | Decimal]) -
 
 
 def _centered_units(values: Sequence[float | Decimal]) -> list[int]:
-    ratios = [value.as_integer_ratio() for value in values]
+    ratios = [decimal_spelling(value).as_integer_ratio() for value in values]
     denominator = math.lcm(*(divisor for _, divisor in ratios))
     units = [numerator * (denominator // divisor) for numerator, divisor in ratios]
     total = sum(units)
@@ -178,27 +178,41 @@ def _centered_units(values: Sequence[float | Decimal]) -> list[int]:
 def _mean_absolute_error(
     left: Sequence[float | Decimal], right: Sequence[float | Decimal]
 ) -> float | Decimal:
-    # With exact labels or judge scores, use the same numbers as the exported rows.
-    decimal_scores = any(isinstance(score, Decimal) for scores in (left, right) for score in scores)
-    if decimal_scores:
-        total = sum(
-            (
-                abs(Fraction(decimal_spelling(a)) - Fraction(decimal_spelling(b)))
-                for a, b in zip(left, right, strict=True)
-            ),
-            Fraction(),
-        )
-    else:
-        total = sum(
+    # Use the same numbers as the published rows, regardless of input spelling.
+    total = sum(
+        (
+            abs(Fraction(decimal_spelling(a)) - Fraction(decimal_spelling(b)))
+            for a, b in zip(left, right, strict=True)
+        ),
+        Fraction(),
+    )
+    average = total / len(left)
+    # The public numerical API also accepts arbitrary finite floats. Preserve
+    # its exact binary overflow result for errors larger than binary64.
+    scores = [*left, *right]
+    if all(isinstance(score, float) for score in scores) and any(
+        abs(score) > sys.float_info.max / 2 for score in scores
+    ):
+        binary_total = sum(
             (abs(Fraction(a) - Fraction(b)) for a, b in zip(left, right, strict=True)), Fraction()
         )
-    average = total / len(left)
-    rounded = fraction_to_float(average)
-    if not average or math.ulp(0.0) <= average <= sys.float_info.max:
-        return rounded
+        binary_average = binary_total / len(left)
+        if binary_average > sys.float_info.max:
+            average = binary_average
+    # Retain the established float reporting for multi-row diagnostics on
+    # extreme numerical labels that themselves fit the published float format.
+    if (
+        len(left) > 1
+        and 2**53 <= average <= sys.float_info.max
+        and all(decimal_spelling(score) == decimal_spelling(float(score)) for score in scores)
+    ):
+        return fraction_to_float(average)
     try:
         return exact_decimal_number(average)
     except ValueError:
+        rounded = fraction_to_float(average)
+        if math.ulp(0.0) <= average <= sys.float_info.max:
+            return rounded
         return Context(prec=34).divide(Decimal(average.numerator), Decimal(average.denominator))
 
 
@@ -628,12 +642,13 @@ def judge_agreement_for_run(result: RunResult, side: str) -> JudgeAgreement | No
 
 
 def _average_ranks(values: Sequence[float | Decimal]) -> list[float]:
-    order = sorted(range(len(values)), key=lambda index: (values[index], index))
+    decimals = [decimal_spelling(value) for value in values]
+    order = sorted(range(len(values)), key=lambda index: (decimals[index], index))
     ranks = [0.0] * len(values)
     start = 0
     while start < len(values):
         end = start
-        while end + 1 < len(values) and values[order[end + 1]] == values[order[start]]:
+        while end + 1 < len(values) and decimals[order[end + 1]] == decimals[order[start]]:
             end += 1
         average = ((start + 1) + (end + 1)) / 2.0
         for position in range(start, end + 1):

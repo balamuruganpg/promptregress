@@ -60,7 +60,6 @@ from promptregress.drift import measure_drift, with_drift
 from promptregress.flaky import analyze_baselines, failing_cases, flaky_to_dict, format_flaky
 from promptregress.gate import (
     GateVerdict,
-    _fmt_at,
     _fmt_precise,
     evaluate_gate,
     evaluate_run_budgets,
@@ -2275,8 +2274,8 @@ def _run_summary(result: RunResult) -> str:
         f"suite={result.suite_name} config={result.config_name} "
         f"mean_score={_fmt_precise(result.mean_score)} pass_rate={result.pass_rate:.6f} "
         f"cases={result.n_cases} "
-        f"mean_latency_ms={mean_latency_number(result.mean_latency_ms):.6f} "
-        f"p95_latency_ms={_fmt_at(result._p95_latency_number(), 6)} "
+        f"mean_latency_ms={_fmt_precise(mean_latency_number(result.mean_latency_ms))} "
+        f"p95_latency_ms={_fmt_precise(result._p95_latency_number())} "
         f"total_tokens={result.total_tokens}"
     )
     if result.cost is not None:

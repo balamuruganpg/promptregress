@@ -733,10 +733,11 @@ def comparison_to_dict(
     ``None``. An empty list records that clustering ran and found no
     score regressions.
     Costs default to unrounded amounts, which can be Decimal values.
-    Explicit ``exact_costs=True`` also requests exact run latencies.
+    Exact latency inputs are preserved by default. Explicit
+    ``exact_costs=True`` also requests exact float-backed run latencies.
     """
     preserve_costs = exact_costs is not False
-    preserve_latencies = exact_costs is True
+    preserve_latencies = True if exact_costs is True else None
     payload = {
         "suite_name": comparison.baseline.suite_name,
         "baseline": run_to_dict(
@@ -792,13 +793,23 @@ def comparison_to_dict(
 
 
 def run_to_dict(
-    result: RunResult, *, exact_costs: bool = False, exact_latency: bool = False
+    result: RunResult, *, exact_costs: bool = True, exact_latency: bool | None = None
 ) -> dict[str, Any]:
-    """Map a run to report fields, optionally using Decimal for costs and oversized totals.
+    """Map a run to report fields, preserving exact costs and latency inputs.
 
-    With ``exact_latency``, case latencies, totals, and percentiles use a
-    Decimal where a float's JSON spelling would lose necessary precision.
+    By default, ordinary float-backed latencies keep their historical JSON
+    representation, and exact inputs or large totals retain full precision.
+    ``exact_latency=True`` requests exact case latencies, totals and percentiles
+    for all finite inputs.
     """
+    if exact_latency is None:
+        exact_latency = (
+            any(
+                isinstance(case.latency_ms, Decimal) or abs(case.latency_ms) >= 2**53
+                for case in result.results
+            )
+            or abs(result.total_latency_ms) >= 2**53
+        )
     if exact_latency and any(not _is_finite_number(case.latency_ms) for case in result.results):
         raise ValueError("non-finite case latency is not JSON compliant")
     total_latency = result._total_latency_number() if exact_latency else result.total_latency_ms
@@ -1163,7 +1174,7 @@ def _html_case_group(
     diff_text = _fmt_vs_zero(row.diff)
     drift_text = "" if drift is None else _fmt_vs_zero(drift)
     drift_sort = "" if drift is None else repr(drift)
-    latency_text = "" if latency is None else _num(latency)
+    latency_text = "" if latency is None else _fmt_precise(latency)
     failure = "true" if not row.candidate_passed else "false"
     tags_attr = _html(json.dumps(list(row.tags)))
     search_attr = _html(f"{row.case_id} {case_input}")

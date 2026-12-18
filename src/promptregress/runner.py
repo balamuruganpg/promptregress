@@ -266,6 +266,7 @@ def _score_output(
         source_line=case.source_line,
         input_length=len(case.input),
         _exact_score=scored._exact_score,
+        _exact_scores=scored._exact_scores,
     )
 
 
@@ -373,7 +374,20 @@ def _mean_scores(samples: Sequence[CaseResult]) -> dict[str, float]:
                 seen.add(key)
                 keys.append(key)
     count = len(samples)
-    return {key: sum(sample.scores.get(key, 0.0) for sample in samples) / count for key in keys}
+    means: dict[str, float] = {}
+    for key in keys:
+        if any(key in sample._exact_scores for sample in samples):
+            total = sum(
+                (
+                    sample._exact_scores.get(key, Fraction(str(sample.scores.get(key, 0.0))))
+                    for sample in samples
+                ),
+                Fraction(),
+            )
+            means[key] = _score_at_pass_floor(total / count)
+        else:
+            means[key] = sum(sample.scores.get(key, 0.0) for sample in samples) / count
+    return means
 
 
 def _mean_judge_scores(samples: Sequence[CaseResult]) -> tuple[tuple[str, float], ...]:

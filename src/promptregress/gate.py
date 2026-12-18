@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
+from promptregress._numeric import decimal_spelling
 from promptregress._numeric import is_finite_number as _is_finite_number
 from promptregress.models import Comparison, RunResult
 
@@ -468,10 +469,11 @@ def _fmt_at(value: float | Decimal, places: int) -> str:
 
 def _fmt_precise(value: float | Decimal) -> str:
     """Keep the usual six places when they recover the standalone value."""
-    text = _fmt_at(value, 6)
-    if isinstance(value, float):
-        return text if float(text) == value else repr(value)
-    return text if Decimal(text) == value else str(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return repr(value)
+    exact = decimal_spelling(value)
+    text = _fmt_at(exact, 6)
+    return text if Decimal(text) == exact else str(value)
 
 
 def _fmt_vs_zero(value: float) -> str:

@@ -17,18 +17,18 @@ or a homoglyph can change the task for some prompts and scorers.
 import csv
 import hashlib
 import io
-import json
 import os
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from promptregress.junit_xml import atomic_write_text
-from promptregress.loading import load_suite
+from promptregress.loading import _dumps_with_decimals, _represent_decimal, load_suite
 from promptregress.models import AssertionSpec, Case, ScoringConfig, Suite
 
 # One-way whole-word map. Keys and values are lowercase; replacement keeps
@@ -548,13 +548,15 @@ def _assertion_to_dict(assertion: AssertionSpec) -> dict[str, Any]:
 
 def _render_suite(suite: Suite, suffix: str) -> str:
     if suffix == ".json":
-        body = json.dumps(suite_to_dict(suite), indent=2, ensure_ascii=False, allow_nan=False)
+        body = _dumps_with_decimals(
+            suite_to_dict(suite), indent=2, ensure_ascii=False, allow_nan=False
+        )
         return body + "\n"
     if suffix in {".yaml", ".yml"}:
         return _render_yaml(suite_to_dict(suite))
     if suffix == ".jsonl":
         lines = [
-            json.dumps(case_to_dict(case), ensure_ascii=False, allow_nan=False)
+            _dumps_with_decimals(case_to_dict(case), ensure_ascii=False, allow_nan=False)
             for case in suite.cases
         ]
         # Escape Unicode separators for readers that use splitlines().
@@ -578,6 +580,7 @@ def _represent_str(dumper: yaml.SafeDumper, data: str) -> yaml.Node:
 
 
 _QuotedDumper.add_representer(str, _represent_str)
+_QuotedDumper.add_representer(Decimal, _represent_decimal)
 
 
 def _render_yaml(payload: dict[str, Any]) -> str:

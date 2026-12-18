@@ -135,8 +135,8 @@ def cost_delta(
     note = "; ".join(notes) if notes else None
     if baseline.usd is None or candidate.usd is None:
         return None, note
-    before = baseline.decimal_usd
-    after = candidate.decimal_usd
+    before = baseline.decimal_usd if exact_costs else Decimal(str(baseline.usd))
+    after = candidate.decimal_usd if exact_costs else Decimal(str(candidate.usd))
     if before is not None and after is not None and before.is_finite() and after.is_finite():
         exact = Fraction(after) - Fraction(before)
         if exact_costs:

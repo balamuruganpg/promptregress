@@ -150,6 +150,7 @@ class CaseResult:
     source_line: int | None = None
     input_length: int | None = None
     _exact_score: Fraction | None = field(default=None, repr=False, compare=False)
+    _exact_scores: dict[str, Fraction] = field(default_factory=dict, repr=False, compare=False)
 
 
 @dataclass(frozen=True)

@@ -59,11 +59,11 @@ from __future__ import annotations
 
 import csv
 import io
-import json
 import math
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from statistics import pvariance
@@ -73,7 +73,14 @@ import yaml
 
 from promptregress.gate import _distinct_column_places, _fmt_at
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
-from promptregress.loading import load_suite, strip_utf8_bom_text
+from promptregress.loading import (
+    _dumps_with_decimals,
+    _loads_suite_json,
+    _loads_suite_yaml,
+    _represent_decimal,
+    load_suite,
+    strip_utf8_bom_text,
+)
 from promptregress.models import Comparison, PairedRow, Suite
 from promptregress.risk import load_comparison
 
@@ -618,12 +625,12 @@ def _render_selected(
 
 def _render_json(text: str, suite: Suite, case_ids: Sequence[str]) -> str:
     try:
-        data = json.loads(text)
+        data = _loads_suite_json(text)
     except ValueError as exc:
         raise ValueError(f"cannot read suite JSON: {exc}") from exc
     document = _selected_document(data, suite, case_ids)
     try:
-        body = json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False)
+        body = _dumps_with_decimals(document, indent=2, ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"cannot serialize suite: {exc}") from exc
     return body + "\n"
@@ -631,7 +638,7 @@ def _render_json(text: str, suite: Suite, case_ids: Sequence[str]) -> str:
 
 def _render_yaml_suite(text: str, suite: Suite, case_ids: Sequence[str]) -> str:
     try:
-        data = yaml.safe_load(text)
+        data = _loads_suite_yaml(text)
     except yaml.YAMLError as exc:
         raise ValueError(f"cannot read suite YAML: {exc}") from exc
     document = _selected_document(data, suite, case_ids)
@@ -685,7 +692,7 @@ def _render_jsonl(text: str, case_ids: Sequence[str]) -> str:
         if stripped == "":
             continue
         try:
-            item = json.loads(stripped)
+            item = _loads_suite_json(stripped, jsonl=True)
         except ValueError as exc:
             raise ValueError(f"malformed JSONL at line {line_number}: {exc}") from exc
         if not isinstance(item, dict):
@@ -700,7 +707,7 @@ def _render_jsonl(text: str, case_ids: Sequence[str]) -> str:
         if item is None:
             raise ValueError(f"selected case {case_id!r} is not in the source suite")
         try:
-            lines.append(json.dumps(item, ensure_ascii=False, allow_nan=False))
+            lines.append(_dumps_with_decimals(item, ensure_ascii=False, allow_nan=False))
         except (TypeError, ValueError) as exc:
             raise ValueError(f"cannot serialize case {case_id!r}: {exc}") from exc
     # Escape Unicode separators for readers that use splitlines().
@@ -751,3 +758,4 @@ def _represent_str(dumper: yaml.SafeDumper, data: str) -> yaml.Node:
 
 
 _QuotedDumper.add_representer(str, _represent_str)
+_QuotedDumper.add_representer(Decimal, _represent_decimal)
