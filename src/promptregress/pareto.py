@@ -63,7 +63,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from promptregress._numeric import format_fraction, mean_latency_number
+from promptregress._numeric import format_fraction, mean_latency_number, mean_latency_numbers
 from promptregress.history import is_history_record
 from promptregress.irt import run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
@@ -396,7 +396,7 @@ def _format_cost(row: ParetoRow, places: int | None) -> str:
         return "-"
     if places is None:
         return str(row.exact_cost if row.exact_cost is not None else cost)
-    return _exact_or_stored(f"{cost:.{places}f}", row.exact_cost, places)
+    return format_fraction(_cost_identity(row), places)
 
 
 def _format_latency(row: ParetoRow, places: int) -> str:
@@ -415,15 +415,6 @@ def _format_latency(row: ParetoRow, places: int) -> str:
     if exact is None:
         return stored
     exact_text = format_fraction(exact, places)
-    if exact_text != stored:
-        return exact_text
-    return stored
-
-
-def _exact_or_stored(stored: str, exact: Decimal | None, places: int) -> str:
-    if exact is None:
-        return stored
-    exact_text = format_fraction(Fraction(exact), places)
     if exact_text != stored:
         return exact_text
     return stored
@@ -476,14 +467,8 @@ def _score_numbers(rows: Sequence[ParetoRow], *, exact: bool = False) -> dict[st
 def _exact_axis_numbers(
     rows: Sequence[ParetoRow], identity: Callable[[ParetoRow], Fraction]
 ) -> dict[str, float | Decimal]:
-    identities = [identity(row) for row in rows]
-    precision = 80
-    while True:
-        values = [mean_latency_number(value, precision=precision) for value in identities]
-        if _column_faithful(rows, [str(value) for value in values], identity):
-            return {row.name: value for row, value in zip(rows, values, strict=True)}
-        # Distinct repeating rationals can require more digits to remain distinct.
-        precision *= 2
+    values = mean_latency_numbers([identity(row) for row in rows])
+    return {row.name: value for row, value in zip(rows, values, strict=True)}
 
 
 def _faithful_places(
@@ -571,12 +556,7 @@ def _score_identity(row: ParetoRow) -> Fraction:
 
 
 def _cost_matches(row: ParetoRow, text: str) -> bool:
-    exact = row.exact_cost
-    if exact is not None:
-        return Decimal(text) == exact
-    cost = row.cost
-    assert cost is not None
-    return float(text) == cost
+    return Fraction(Decimal(text)) == _cost_identity(row)
 
 
 def _latency_matches(row: ParetoRow, text: str) -> bool:
@@ -617,10 +597,12 @@ def _validate(point: VariantPoint) -> VariantPoint:
             raise ValueError(f"{where}: cost must be a finite number")
         if not cost:
             cost = cost.copy_abs()
-    elif cost is not None:
+    elif cost is not None and (not isinstance(cost, int) or isinstance(cost, bool)):
         cost = _as_finite(cost, f"{where}: cost")
     latency = point.latency_ms
-    if latency is not None and not isinstance(latency, Fraction):
+    if isinstance(latency, int) and not isinstance(latency, bool):
+        latency = Fraction(latency)
+    elif latency is not None and not isinstance(latency, Fraction):
         latency = _as_finite(latency, f"{where}: mean latency")
     return replace(point, score=score, cost=cost, latency_ms=latency)
 

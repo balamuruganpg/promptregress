@@ -264,7 +264,12 @@ def _score_assertions(
         parts.append((assertion.kind, value, effective))
         buckets.setdefault(assertion.kind, []).append(value)
     means = {kind: _mean_score(values) for kind, values in buckets.items()}
-    scores = {kind: _score_at_pass_floor(value) for kind, value in means.items()}
+    scores = {
+        kind: _score_at_pass_floor(
+            value, floor=EXACT_PASS_FLOOR if kind in EXACT_KINDS else GRADED_MEAN_FLOOR
+        )
+        for kind, value in means.items()
+    }
     exact_scores = {kind: value for kind, value in means.items() if isinstance(value, Fraction)}
     exact_score = None
     weight_sum = sum(weight for _, _, weight in parts)
@@ -301,10 +306,10 @@ def _mean_score(values: Sequence[_Score]) -> float | Fraction:
     return sum((_score_fraction(value) for value in values), Fraction()) / len(values)
 
 
-def _score_at_pass_floor(value: _Score) -> float:
+def _score_at_pass_floor(value: _Score, *, floor: float = GRADED_MEAN_FLOOR) -> float:
     """Round for float consumers while keeping a below-floor score below it."""
     rounded = float(value)
-    if rounded == GRADED_MEAN_FLOOR and value < GRADED_MEAN_FLOOR:
+    if rounded == floor and _score_fraction(value) < Fraction(str(floor)):
         return math.nextafter(rounded, 0.0)
     return rounded
 

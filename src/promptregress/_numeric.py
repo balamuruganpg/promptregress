@@ -5,6 +5,8 @@ from collections.abc import Sequence
 from decimal import ROUND_DOWN, Context, Decimal, Inexact
 from fractions import Fraction
 
+_MEAN_LATENCY_PLACES = 1100
+
 
 def decimal_from_json_number(token: str) -> Decimal:
     """Read a JSON number without imposing Decimal's exponent limit on zero."""
@@ -60,7 +62,10 @@ def is_finite_number(value: int | float | Decimal) -> bool:
 
 
 def mean_latency_number(
-    value: float | Fraction, *, precision: int = 80, exact_float_value: bool = False
+    value: float | Fraction,
+    *,
+    precision: int = _MEAN_LATENCY_PLACES,
+    exact_float_value: bool = False,
 ) -> float | Decimal:
     """Keep exact means when they terminate, rounding repeating means once."""
     if isinstance(value, float):
@@ -69,11 +74,50 @@ def mean_latency_number(
         return exact_decimal_number(value, exact_float_value=exact_float_value)
     except ValueError:
         numerator, denominator = Decimal(value.numerator), Decimal(value.denominator)
-        # Use a shared absolute resolution regardless of the reduced ratio's
-        # numerator or denominator, with relative precision for tiny means.
+        # Share an absolute resolution covering even the smallest binary64
+        # latency (1074 fractional decimal places), with room for division.
+        # Grow beyond that for exact decimal inputs with larger denominators.
+        precision = max(precision, 2 * denominator.adjusted() + 2)
         magnitude = Context(prec=1, rounding=ROUND_DOWN).divide(numerator, denominator).adjusted()
         context = Context(prec=precision + max(0, magnitude + 1))
         return context.divide(numerator, denominator)
+
+
+def mean_latency_numbers(
+    values: Sequence[float | Fraction],
+    *,
+    published: Sequence[float | Decimal] | None = None,
+    exact_float_value: bool = False,
+) -> list[float | Decimal]:
+    """Keep independently rounded means when their order is faithful.
+
+    If two arbitrary-precision means are closer than that resolution, round
+    them at a common resolution derived from their exact denominators.
+    """
+    numbers = (
+        list(published)
+        if published is not None
+        else [mean_latency_number(value, exact_float_value=exact_float_value) for value in values]
+    )
+    ordered = sorted(
+        (Fraction(value), decimal_spelling(number))
+        for value, number in zip(values, numbers, strict=True)
+        if not isinstance(value, float) or math.isfinite(value)
+    )
+    if all(
+        (left == right and shown_left == shown_right) or (left < right and shown_left < shown_right)
+        for (left, shown_left), (right, shown_right) in zip(ordered, ordered[1:])
+    ):
+        return numbers
+
+    # Two distinct rationals a/b and c/d differ by at least 1/(b*d).
+    # Round at a finer shared absolute resolution than that separation.
+    digits = max(Decimal(value.denominator).adjusted() + 1 for value, _ in ordered)
+    precision = max(_MEAN_LATENCY_PLACES, 2 * digits)
+    return [
+        mean_latency_number(value, precision=precision, exact_float_value=exact_float_value)
+        for value in values
+    ]
 
 
 def sqrt_ratio(numerator: int, denominator: int) -> float:

@@ -24,6 +24,8 @@ from promptregress.providers import (
     provider_model_name,
 )
 from promptregress.scorers import (
+    EXACT_KINDS,
+    EXACT_PASS_FLOOR,
     GRADED_MEAN_FLOOR,
     ScoringContext,
     _mean_score,
@@ -385,7 +387,8 @@ def _mean_scores(samples: Sequence[CaseResult]) -> dict[str, float]:
                     else sample.scores.get(key, 0.0)
                     for sample in samples
                 ]
-            )
+            ),
+            floor=EXACT_PASS_FLOOR if key in EXACT_KINDS else GRADED_MEAN_FLOOR,
         )
     return means
 

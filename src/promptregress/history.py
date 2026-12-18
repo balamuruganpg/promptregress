@@ -36,12 +36,17 @@ import math
 import os
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import MAX_EMAX, MIN_EMIN, Context, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, TypeGuard
 
-from promptregress._numeric import mean_latency_number
-from promptregress.gate import _distinct_column_places, _fmt_at, _fmt_vs_zero
+from promptregress._numeric import (
+    decimal_from_json_number,
+    decimal_spelling,
+    mean_latency_number,
+    mean_latency_numbers,
+)
+from promptregress.gate import _fmt_at, _fmt_precise, _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import (
     DuplicateJSONKeyError,
@@ -59,6 +64,7 @@ from promptregress.models import Comparison, RunResult
 _SPARK = "▁▂▃▄▅▆▇█"
 _DIFFERENCE_FIELDS = ("mean_diff", "ci_low", "ci_high")
 _LATENCY_FIELDS = ("mean_latency_ms", "p95_latency_ms")
+_HistoryNumber = int | float | Decimal
 
 
 def utc_now() -> str:
@@ -136,9 +142,10 @@ def make_compare_record(
         "losses": comparison.losses,
         "ties": comparison.ties,
         "gate_passed": gate_passed,
-        "mean_latency_ms": mean_latency_number(
-            comparison.candidate.mean_latency_ms, exact_float_value=True
-        ),
+        "mean_latency_ms": mean_latency_numbers(
+            [comparison.baseline.mean_latency_ms, comparison.candidate.mean_latency_ms],
+            exact_float_value=True,
+        )[1],
         "p95_latency_ms": comparison.candidate._p95_latency_number(),
         "total_tokens": comparison.candidate.total_tokens,
         "n_cases": comparison.candidate.n_cases,
@@ -308,8 +315,8 @@ def format_history_table(records: Sequence[Mapping[str, Any]]) -> str:
     """Aligned text table. Ends with a newline. Empty history says so."""
     header = ("timestamp", "command", "suite", "summary")
     visible = [record for record in records if _show_history_row(record)]
-    mean_score_places = _distinct_column_places(_finite_metric(visible, "mean_score"))
-    win_rate_places = _distinct_column_places(_finite_metric(visible, "pairwise_win_rate"))
+    mean_score_places = _history_places(_finite_metric(visible, "mean_score"))
+    win_rate_places = _history_places(_finite_metric(visible, "pairwise_win_rate"))
     body = [
         (
             _cell(_timestamp(record)),
@@ -340,13 +347,13 @@ def format_history_table(records: Sequence[Mapping[str, Any]]) -> str:
 def suite_points(
     records: Sequence[Mapping[str, Any]],
     suite: str,
-) -> list[tuple[str, float]]:
+) -> list[tuple[str, _HistoryNumber]]:
     """``(timestamp, mean_score)`` rows for ``suite``, in file order.
 
     Rows without a finite ``metrics.mean_score`` are skipped. An integer
     that does not fit in a float raises ``ValueError``.
     """
-    points: list[tuple[str, float]] = []
+    points: list[tuple[str, _HistoryNumber]] = []
     for record in records:
         if record.get("suite") != suite:
             continue
@@ -364,7 +371,7 @@ def suite_points(
             raise ValueError(f"{where}: mean_score must be a finite number") from exc
         if not math.isfinite(value):
             continue
-        points.append((_timestamp(record), value))
+        points.append((_timestamp(record), _metric_number(score)))
     return points
 
 
@@ -373,7 +380,7 @@ def _timestamp(record: Mapping[str, Any]) -> str:
     return value if isinstance(value, str) else ""
 
 
-def ascii_sparkline(values: Sequence[float]) -> str:
+def ascii_sparkline(values: Sequence[_HistoryNumber]) -> str:
     """Map each score onto ``▁▂▃▄▅▆▇█`` using a fixed ``[0, 1]`` scale.
 
     ``0`` is the lowest block and ``1`` is the highest. Non-finite values
@@ -381,7 +388,7 @@ def ascii_sparkline(values: Sequence[float]) -> str:
     """
     chars: list[str] = []
     for value in values:
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
             chars.append("·")
             continue
         number = float(value)
@@ -394,7 +401,7 @@ def ascii_sparkline(values: Sequence[float]) -> str:
     return "".join(chars)
 
 
-def format_trend(suite: str, values: Sequence[float]) -> str:
+def format_trend(suite: str, values: Sequence[_HistoryNumber]) -> str:
     """Terminal trend: the suite, the count, and the ASCII sparkline."""
     lines = [
         f"suite={suite}",
@@ -404,18 +411,18 @@ def format_trend(suite: str, values: Sequence[float]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_trend_html(suite: str, points: Sequence[tuple[str, float]]) -> str:
+def render_trend_html(suite: str, points: Sequence[tuple[str, _HistoryNumber]]) -> str:
     """Self-contained HTML page with an inline SVG sparkline.
 
     The document does not load scripts, stylesheets, images, or fonts.
     The vertical scale is fixed at 0 to 1.
     """
     values = [score for _, score in points]
-    places = _distinct_column_places(values)
+    places = _history_places(values)
     title = _escape(suite)
     rows = []
     for stamp, score in points:
-        rendered = _fmt_at(score, places)
+        rendered = _history_text(score, places)
         rows.append(f'          <tr><td>{_escape(stamp)}</td><td class="num">{rendered}</td></tr>')
     body = "\n".join(rows)
     return (
@@ -456,7 +463,7 @@ def render_trend_html(suite: str, points: Sequence[tuple[str, float]]) -> str:
         "    </header>\n"
         "    <section>\n"
         "      <h2>Mean score</h2>\n"
-        f"{_sparkline_svg(values)}\n"
+        f"{_sparkline_svg([float(value) for value in values])}\n"
         f"      <p>ASCII: <code>{_escape(ascii_sparkline(values))}</code></p>\n"
         "    </section>\n"
         "    <section>\n"
@@ -481,7 +488,7 @@ def render_trend_html(suite: str, points: Sequence[tuple[str, float]]) -> str:
 
 def write_trend_html(
     suite: str,
-    points: Sequence[tuple[str, float]],
+    points: Sequence[tuple[str, _HistoryNumber]],
     path: str | Path,
 ) -> None:
     """Write :func:`render_trend_html` to ``path``, creating parent directories.
@@ -568,9 +575,49 @@ def _metrics_type_problem(record: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _finite_metric(records: Sequence[Mapping[str, Any]], field: str) -> list[float]:
+def _metric_number(value: _HistoryNumber) -> _HistoryNumber:
+    if isinstance(value, _JSONFloat) and math.isfinite(value):
+        try:
+            exact = decimal_from_json_number(value.source)
+        except InvalidOperation:
+            return float(value)
+        if exact != Decimal.from_float(value):
+            return exact
+    return value
+
+
+def _history_places(values: Sequence[_HistoryNumber]) -> int | None:
+    """Keep the ordinary six places, extending them for exact column values."""
+    distinct = {decimal_spelling(_metric_number(value)) for value in values if math.isfinite(value)}
+    distinct.add(Decimal(0))
+    if len({Decimal(_fmt_at(value, 6)) for value in distinct}) == len(distinct):
+        return 6
+    places = 6
+    for value in distinct:
+        if not value:
+            continue
+        _, digits, exponent = value.as_tuple()
+        assert isinstance(exponent, int)
+        significant = len(digits)
+        while significant and digits[significant - 1] == 0:
+            significant -= 1
+        places = max(places, -exponent - (len(digits) - significant))
+    return places if places <= 360 else None
+
+
+def _history_text(value: _HistoryNumber, places: int | None) -> str:
+    if isinstance(value, float) and not math.isfinite(value):
+        return _fmt_at(value, 6)
+    exact = decimal_spelling(_metric_number(value))
+    if places is None:
+        context = Context(prec=len(exact.as_tuple().digits), Emax=MAX_EMAX, Emin=MIN_EMIN)
+        return _fmt_precise(context.normalize(exact))
+    return _fmt_at(exact, places)
+
+
+def _finite_metric(records: Sequence[Mapping[str, Any]], field: str) -> list[_HistoryNumber]:
     """Finite values of one metrics field. An overflowing int is left for the renderer."""
-    scores: list[float] = []
+    scores: list[_HistoryNumber] = []
     for record in records:
         metrics = record.get("metrics")
         if not isinstance(metrics, dict) or field not in metrics:
@@ -583,7 +630,7 @@ def _finite_metric(records: Sequence[Mapping[str, Any]], field: str) -> list[flo
         except OverflowError:
             continue
         if math.isfinite(number):
-            scores.append(number)
+            scores.append(_metric_number(value))
     return scores
 
 
@@ -601,15 +648,21 @@ def _render_metric(value: object, field: str, *, places: int | None = None) -> s
         number = float(value)
     except OverflowError as exc:
         raise ValueError(f"metrics.{field} must be a finite number") from exc
-    rendered = _fmt_vs_zero(number) if places is None else _fmt_at(number, places)
+    exact = _metric_number(value)
+    if field == "mean_diff" and (
+        not isinstance(exact, Decimal) or exact == decimal_spelling(number)
+    ):
+        rendered = _fmt_vs_zero(number)
+    else:
+        rendered = _history_text(exact, places)
     return f"{field}={rendered}"
 
 
 def _summary(
     record: Mapping[str, Any],
     *,
-    mean_score_places: int = 6,
-    win_rate_places: int = 6,
+    mean_score_places: int | None = 6,
+    win_rate_places: int | None = 6,
 ) -> str:
     metrics = record.get("metrics")
     if not isinstance(metrics, dict):

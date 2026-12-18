@@ -10,7 +10,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from promptregress._numeric import fraction_to_float, mean_latency_number
+from promptregress._numeric import fraction_to_float, mean_latency_number, mean_latency_numbers
 from promptregress.calibration import JUDGE_AGREEMENT_DEFINITION
 from promptregress.cluster import FailureCluster
 from promptregress.drift import DRIFT_DEFINITION
@@ -164,6 +164,7 @@ def format_text(
     resolved = verdict if verdict is not None else evaluate_gate(comparison)
     level = int(round((1.0 - comparison.alpha) * 100))
     baseline_mean, candidate_mean = _mean_scores(comparison)
+    baseline_latency, candidate_latency = _comparison_mean_latencies(comparison)
     lines = [
         f"suite={comparison.baseline.suite_name}",
         f"baseline={comparison.baseline.config_name}",
@@ -172,8 +173,8 @@ def format_text(
         f"candidate_mean={candidate_mean}",
         f"baseline_pass_rate={comparison.baseline.pass_rate:.6f}",
         f"candidate_pass_rate={comparison.candidate.pass_rate:.6f}",
-        *_text_usage(comparison.baseline, "baseline"),
-        *_text_usage(comparison.candidate, "candidate"),
+        *_text_usage(comparison.baseline, "baseline", baseline_latency),
+        *_text_usage(comparison.candidate, "candidate", candidate_latency),
         *_text_cost(comparison),
         f"mean_diff={_fmt_vs_zero(comparison.mean_diff)}",
         f"ci_low={_fmt_vs_zero(comparison.ci_low)}",
@@ -739,14 +740,21 @@ def comparison_to_dict(
     """
     preserve_costs = exact_costs is not False
     preserve_latencies = True if exact_costs is True else None
+    baseline = run_to_dict(
+        comparison.baseline, exact_costs=preserve_costs, exact_latency=preserve_latencies
+    )
+    candidate = run_to_dict(
+        comparison.candidate, exact_costs=preserve_costs, exact_latency=preserve_latencies
+    )
+    baseline["mean_latency_ms"], candidate["mean_latency_ms"] = mean_latency_numbers(
+        [comparison.baseline.mean_latency_ms, comparison.candidate.mean_latency_ms],
+        published=[baseline["mean_latency_ms"], candidate["mean_latency_ms"]],
+        exact_float_value=True,
+    )
     payload = {
         "suite_name": comparison.baseline.suite_name,
-        "baseline": run_to_dict(
-            comparison.baseline, exact_costs=preserve_costs, exact_latency=preserve_latencies
-        ),
-        "candidate": run_to_dict(
-            comparison.candidate, exact_costs=preserve_costs, exact_latency=preserve_latencies
-        ),
+        "baseline": baseline,
+        "candidate": candidate,
         "mean_diff": _json_score_difference(comparison.mean_diff),
         "ci_low": _json_score_difference(comparison.ci_low),
         "ci_high": _json_score_difference(comparison.ci_high),
@@ -1569,9 +1577,16 @@ def _html_run_row(result: RunResult, mean_score: str) -> str:
     )
 
 
-def _text_usage(result: RunResult, label: str) -> list[str]:
+def _comparison_mean_latencies(comparison: Comparison) -> list[float | Decimal]:
+    return mean_latency_numbers(
+        [comparison.baseline.mean_latency_ms, comparison.candidate.mean_latency_ms],
+        exact_float_value=True,
+    )
+
+
+def _text_usage(result: RunResult, label: str, mean_latency: float | Decimal) -> list[str]:
     return [
-        f"{label}_mean_latency_ms={_fmt_precise(mean_latency_number(result.mean_latency_ms))}",
+        f"{label}_mean_latency_ms={_fmt_precise(mean_latency)}",
         f"{label}_p95_latency_ms={_fmt_precise(result._p95_latency_number())}",
         f"{label}_total_tokens={result.total_tokens}",
         f"{label}_cached_cases={result.n_cached}",
@@ -1618,6 +1633,7 @@ def _fmt_kappa(value: float | None) -> str:
 
 
 def _markdown_usage(comparison: Comparison) -> list[str]:
+    baseline_latency, candidate_latency = _comparison_mean_latencies(comparison)
     return [
         "## Latency and usage",
         "",
@@ -1626,17 +1642,17 @@ def _markdown_usage(comparison: Comparison) -> list[str]:
         "",
         "| Config | Mean latency (ms) | P95 latency (ms) | Total tokens | Cached cases |",
         "| --- | ---: | ---: | ---: | ---: |",
-        _usage_row(comparison.baseline),
-        _usage_row(comparison.candidate),
+        _usage_row(comparison.baseline, baseline_latency),
+        _usage_row(comparison.candidate, candidate_latency),
         "",
     ]
 
 
-def _usage_row(result: RunResult) -> str:
-    mean_latency = _fmt_precise(mean_latency_number(result.mean_latency_ms))
+def _usage_row(result: RunResult, mean_latency: float | Decimal) -> str:
+    mean_latency_text = _fmt_precise(mean_latency)
     p95_latency = _fmt_precise(result._p95_latency_number())
     return (
-        f"| {_cell(result.config_name)} | {mean_latency} | {p95_latency} | "
+        f"| {_cell(result.config_name)} | {mean_latency_text} | {p95_latency} | "
         f"{result.total_tokens} | {result.n_cached} |"
     )
 
@@ -1707,6 +1723,7 @@ def _markdown_judge_agreement(comparison: Comparison) -> list[str]:
 
 
 def _html_usage_section(comparison: Comparison) -> list[str]:
+    baseline_latency, candidate_latency = _comparison_mean_latencies(comparison)
     return [
         "    <section>",
         "      <h2>Latency and usage</h2>",
@@ -1723,19 +1740,19 @@ def _html_usage_section(comparison: Comparison) -> list[str]:
         "          </tr>",
         "        </thead>",
         "        <tbody>",
-        f"          {_html_usage_row(comparison.baseline)}",
-        f"          {_html_usage_row(comparison.candidate)}",
+        f"          {_html_usage_row(comparison.baseline, baseline_latency)}",
+        f"          {_html_usage_row(comparison.candidate, candidate_latency)}",
         "        </tbody>",
         "      </table>",
         "    </section>",
     ]
 
 
-def _html_usage_row(result: RunResult) -> str:
+def _html_usage_row(result: RunResult, mean_latency: float | Decimal) -> str:
     return (
         "<tr>"
         f"<td>{_html(result.config_name)}</td>"
-        f'<td class="num">{_fmt_precise(mean_latency_number(result.mean_latency_ms))}</td>'
+        f'<td class="num">{_fmt_precise(mean_latency)}</td>'
         f'<td class="num">{_fmt_precise(result._p95_latency_number())}</td>'
         f'<td class="num">{result.total_tokens}</td>'
         f'<td class="num">{result.n_cached}</td>'
@@ -2015,14 +2032,14 @@ def _text_stability(comparison: Comparison) -> list[str]:
     lines = ["stability:"]
     for result in (comparison.baseline, comparison.candidate):
         label = result.config_name
-        lines.append(f"{label}_mean_within_case_sd={result.mean_within_case_sd:.6f}")
+        lines.append(f"{label}_mean_within_case_sd={_fmt_precise(result.mean_within_case_sd)}")
         lines.append(f"{label}_least_stable:")
         ranked = _least_stable(result)
         if not ranked:
             lines.append("- none")
             continue
         for item in ranked:
-            lines.append(f"- {item.case_id} {item.score_sd:.6f}")
+            lines.append(f"- {item.case_id} {_fmt_precise(item.score_sd)}")
     return lines
 
 
@@ -2100,9 +2117,9 @@ def _markdown_stability(comparison: Comparison) -> list[str]:
         "| Config | Mean within-case sd |",
         "| --- | ---: |",
         f"| {_cell(comparison.baseline.config_name)} | "
-        f"{comparison.baseline.mean_within_case_sd:.6f} |",
+        f"{_fmt_precise(comparison.baseline.mean_within_case_sd)} |",
         f"| {_cell(comparison.candidate.config_name)} | "
-        f"{comparison.candidate.mean_within_case_sd:.6f} |",
+        f"{_fmt_precise(comparison.candidate.mean_within_case_sd)} |",
         "",
     ]
     for result in (comparison.baseline, comparison.candidate):
@@ -2118,7 +2135,7 @@ def _markdown_stability(comparison: Comparison) -> list[str]:
         if not ranked:
             lines.append("| none |  |")
         for item in ranked:
-            lines.append(f"| {_cell(item.case_id)} | {item.score_sd:.6f} |")
+            lines.append(f"| {_cell(item.case_id)} | {_fmt_precise(item.score_sd)} |")
         lines.append("")
     return lines
 
@@ -2237,11 +2254,11 @@ def _html_stability_section(comparison: Comparison) -> list[str]:
         "        <tbody>",
         "          <tr>"
         f"<td>{_html(comparison.baseline.config_name)}</td>"
-        f'<td class="num">{_num(comparison.baseline.mean_within_case_sd)}</td>'
+        f'<td class="num">{_fmt_precise(comparison.baseline.mean_within_case_sd)}</td>'
         "</tr>",
         "          <tr>"
         f"<td>{_html(comparison.candidate.config_name)}</td>"
-        f'<td class="num">{_num(comparison.candidate.mean_within_case_sd)}</td>'
+        f'<td class="num">{_fmt_precise(comparison.candidate.mean_within_case_sd)}</td>'
         "</tr>",
         "        </tbody>",
         "      </table>",
@@ -2267,7 +2284,7 @@ def _html_stability_section(comparison: Comparison) -> list[str]:
             lines.append(
                 "          <tr>"
                 f"<td>{_html(item.case_id)}</td>"
-                f'<td class="num">{_num(item.score_sd)}</td>'
+                f'<td class="num">{_fmt_precise(item.score_sd)}</td>'
                 "</tr>"
             )
         lines.extend(["        </tbody>", "      </table>"])

@@ -64,7 +64,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import Literal
 
-from promptregress.irt import fit_runs
+from promptregress.irt import _report_score, fit_runs
 from promptregress.junit_xml import strip_unpaired_surrogates
 from promptregress.loading import (
     SuiteError,
@@ -76,7 +76,13 @@ from promptregress.loading import (
 from promptregress.models import AssertionSpec, Case, CaseResult, RunResult
 from promptregress.report import _pooled_config_names
 from promptregress.risk import _comparison_from_payload, _parse_comparison_json
-from promptregress.scorers import SCORERS, load_scorer_plugins
+from promptregress.scorers import (
+    EXACT_KINDS,
+    EXACT_PASS_FLOOR,
+    GRADED_MEAN_FLOOR,
+    SCORERS,
+    load_scorer_plugins,
+)
 from promptregress.stats import _CI_METHODS
 
 Severity = Literal["error", "warning"]
@@ -662,6 +668,17 @@ def _decimal_order_key(value: int | _RoundedNumber) -> tuple[int, Decimal, Decim
 def _canonical_json(value: object, *, path: tuple[str | None, ...] = ()) -> str:
     """Serialize sorted JSON with a common spelling for equivalent numbers."""
     key = path[-1] if path else None
+    if isinstance(value, _RoundedNumber) and path[:1] in (("baseline",), ("candidate",)):
+        if path[1:3] == ("results", None):
+            score_path = path[3:]
+            if score_path in (("score",), ("sample_scores", None), ("judge_scores", None, None)):
+                floor = GRADED_MEAN_FLOOR
+            elif len(score_path) == 2 and score_path[0] == "scores":
+                floor = EXACT_PASS_FLOOR if key in EXACT_KINDS else GRADED_MEAN_FLOOR
+            else:
+                floor = None
+            if floor is not None and value == floor:
+                return json.dumps(_report_score(value, "score", floor=floor))
     if isinstance(value, (int, _RoundedNumber)) and not isinstance(value, bool):
         if key is not None and key.endswith("latency_ms"):
             return _canonical_decimal(value)

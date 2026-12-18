@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from decimal import ROUND_CEILING, Context, Decimal
 from fractions import Fraction
 
-from promptregress._numeric import decimal_spelling, is_finite_number
+from promptregress._numeric import decimal_spelling, exact_decimal_number, is_finite_number
 from promptregress.gate import _fmt_precise
 
 _Number = float | Decimal
@@ -232,13 +232,18 @@ def _allowed_tail_count(n: int, alpha: _Number) -> int:
 def _guaranteed_bound(n: int, alpha: _Number) -> _Number:
     allowed = _allowed_tail_count(n, alpha)
     exact = Fraction(allowed, n + 1)
+    try:
+        return exact_decimal_number(exact, exact_float_value=True)
+    except ValueError:
+        # A repeating rank probability needs a conservative approximation.
+        pass
     bound = allowed / (n + 1)
-    if Fraction(str(bound)) < exact:
+    if Fraction(str(bound)) < exact or bound < exact:
         bound = math.nextafter(bound, math.inf)
     level = decimal_spelling(alpha)
     if isinstance(alpha, float) and _allowed_tail_count(n, level) != allowed:
         level = Decimal.from_float(alpha)
-    if decimal_spelling(bound) <= level:
+    if bound <= alpha and decimal_spelling(bound) <= level:
         return bound
     # No sufficiently precise float spelling fits below the supplied alpha.
     context = Context(prec=max(34, len(level.as_tuple().digits)), rounding=ROUND_CEILING)

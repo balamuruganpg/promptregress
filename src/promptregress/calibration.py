@@ -178,17 +178,20 @@ def _centered_units(values: Sequence[float | Decimal]) -> list[int]:
 def _mae_score_rows(
     left: list[float | Decimal], right: list[float | Decimal]
 ) -> tuple[list[float | Decimal], list[float | Decimal]]:
-    """Keep the full binary score values when their MAE exceeds binary64."""
-    scores: list[float | Decimal] = [*left, *right]
-    if all(isinstance(score, float) for score in scores) and any(
-        abs(float(score)) > sys.float_info.max / 2 for score in scores
-    ):
-        binary_total = sum(
-            (abs(Fraction(a) - Fraction(b)) for a, b in zip(left, right, strict=True)), Fraction()
-        )
-        if binary_total / len(left) > sys.float_info.max:
-            return [Decimal(score) for score in left], [Decimal(score) for score in right]
-    return left, right
+    """Preserve the full large float operands of overflowing row errors."""
+    judges: list[float | Decimal] = []
+    humans: list[float | Decimal] = []
+    for judge, human in zip(left, right, strict=True):
+        if abs(Fraction(judge) - Fraction(human)) > sys.float_info.max:
+            # Keep ordinary decimal score spellings, even when other rows (or
+            # an integral label rather than a float label) cause overflow.
+            if isinstance(judge, float) and abs(judge) > sys.float_info.max / 2:
+                judge = Decimal.from_float(judge)
+            if isinstance(human, float) and abs(human) > sys.float_info.max / 2:
+                human = Decimal.from_float(human)
+        judges.append(judge)
+        humans.append(human)
+    return judges, humans
 
 
 def _mean_absolute_error(

@@ -272,16 +272,23 @@ def _cost_reason(result: RunResult, max_cost_usd: int | float | Decimal) -> str:
             limit = f"${exact_budget}" if tiny_limit else _money(exact_budget)
         return f"FAIL cost: {detail} (budget {limit})."
     usd = estimate.usd
+    exact = estimate.exact_usd
     if isinstance(usd, Decimal):
-        return _unrounded_cost_reason(
-            result, exact_budget if exact_budget is not None else Decimal.from_float(budget)
-        )
+        # Match report reload's representation of the published amount.
+        decimal_amount = estimate.decimal_usd
+        assert decimal_amount is not None
+        rounded = _decimal_float(decimal_amount)
+        if rounded is None:
+            return _unrounded_cost_reason(
+                result, exact_budget if exact_budget is not None else Decimal.from_float(budget)
+            )
+        usd = rounded
+        exact = None if decimal_amount == Decimal(str(rounded)) else decimal_amount
     # Non-finite or negative USD is not a valid estimate. A raw ``usd > budget``
     # compare would treat NaN / negatives as within budget.
     places = _decision_places(usd, budget)
     shown = _usd_at(usd, places)
     limit = tiny_limit or _usd_at(budget, places)
-    exact = estimate.exact_usd
     if usd == 0.0 and exact:
         shown = f"${exact:.6g}"
     amount = usd if exact is None else exact

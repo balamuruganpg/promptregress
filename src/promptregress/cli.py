@@ -2285,7 +2285,7 @@ def _run_summary(result: RunResult) -> str:
     if result.results and result.results[0].n_samples > 1:
         text += (
             f" samples={result.results[0].n_samples} "
-            f"mean_within_case_sd={result.mean_within_case_sd:.6f}"
+            f"mean_within_case_sd={_fmt_precise(result.mean_within_case_sd)}"
         )
     # Match format_text / audit: strip unpaired surrogates so a suite name
     # from a ``\\ud800`` JSON escape cannot crash a UTF-8 stdout.
