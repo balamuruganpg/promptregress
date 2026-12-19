@@ -195,3 +195,14 @@ def interpolated_percentile(
         return high
     start, end = Fraction(low), Fraction(high)
     return start + (end - start) * weight
+
+
+def population_sd(values: Sequence[float]) -> float:
+    """Population standard deviation. Divide by N. An empty input is ``0``."""
+    count = len(values)
+    if count == 0:
+        return 0.0
+    units, denominator = binary_units(values)
+    total = sum(units)
+    variance_numerator = count * sum(unit**2 for unit in units) - total**2
+    return sqrt_ratio(variance_numerator, (count * denominator) ** 2)

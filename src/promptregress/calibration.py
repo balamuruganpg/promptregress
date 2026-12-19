@@ -168,7 +168,7 @@ def pearson(left: Sequence[float | Decimal], right: Sequence[float | Decimal]) -
 
 
 def _centered_units(values: Sequence[float | Decimal]) -> list[int]:
-    ratios = [decimal_spelling(value).as_integer_ratio() for value in values]
+    ratios = [decimal_spelling(_calibration_number(value)).as_integer_ratio() for value in values]
     denominator = math.lcm(*(divisor for _, divisor in ratios))
     units = [numerator * (denominator // divisor) for numerator, divisor in ratios]
     total = sum(units)
@@ -631,7 +631,7 @@ def judge_agreement_for_run(result: RunResult, side: str) -> JudgeAgreement | No
 
 
 def _average_ranks(values: Sequence[float | Decimal]) -> list[float]:
-    decimals = [decimal_spelling(value) for value in values]
+    decimals = [decimal_spelling(_calibration_number(value)) for value in values]
     order = sorted(range(len(values)), key=lambda index: (decimals[index], index))
     ranks = [0.0] * len(values)
     start = 0

@@ -26,7 +26,7 @@ class GateRule:
     """
 
     max_regression: float = 0.0
-    min_candidate_pass_rate: float = 0.0
+    min_candidate_pass_rate: float | Decimal = 0.0
     require_significant: bool = False
     max_mean_drift: float | None = None
     max_cost_usd: int | float | Decimal | None = None
@@ -44,7 +44,7 @@ class GateVerdict:
 def evaluate_gate(
     comparison: Comparison,
     max_regression: float = 0.0,
-    min_candidate_pass_rate: float = 0.0,
+    min_candidate_pass_rate: float | Decimal = 0.0,
     require_significant: bool = False,
     *,
     max_mean_drift: float | None = None,
@@ -91,7 +91,9 @@ def evaluate_gate(
 
     ``max_regression`` and ``min_candidate_pass_rate`` must be finite numbers.
     A non-finite value raises ``ValueError`` (the same rule as a non-finite
-    cost, latency, or drift budget). A non-finite regression upper bound
+    cost, latency, or drift budget). Decimal pass-rate floors retain their
+    digits and compare against the published candidate pass rate.
+    A non-finite regression upper bound
     (``-ci_low``) fails the regression check: ``nan > budget`` and
     ``-inf > budget`` are false in IEEE compare and would otherwise PASS.
 
@@ -116,7 +118,11 @@ def evaluate_gate(
         max_p95_latency_ms = rule.max_p95_latency_ms
 
     max_regression = _budget_number(max_regression, "max_regression")
-    min_candidate_pass_rate = _budget_number(min_candidate_pass_rate, "min_candidate_pass_rate")
+    if isinstance(min_candidate_pass_rate, Decimal):
+        if not min_candidate_pass_rate.is_finite():
+            raise ValueError("min_candidate_pass_rate must be a finite number")
+    else:
+        min_candidate_pass_rate = _budget_number(min_candidate_pass_rate, "min_candidate_pass_rate")
 
     reasons: list[str] = []
     regression_upper = -comparison.ci_low
@@ -140,12 +146,20 @@ def evaluate_gate(
         reasons.append(f"PASS regression: upper bound is within max_regression ({detail}).")
 
     pass_rate = comparison.candidate.pass_rate
-    rate_places = _decision_places(pass_rate, min_candidate_pass_rate)
-    rate_detail = (
-        f"candidate pass rate {_fmt_at(pass_rate, rate_places)}, "
-        f"minimum {_fmt_at(min_candidate_pass_rate, rate_places)}"
-    )
-    if pass_rate < min_candidate_pass_rate:
+    if isinstance(min_candidate_pass_rate, Decimal):
+        observed = decimal_spelling(pass_rate)
+        if min_candidate_pass_rate and abs(min_candidate_pass_rate.adjusted()) >= 100:
+            shown_rate, shown_floor = _fmt_precise(pass_rate), str(min_candidate_pass_rate)
+        else:
+            shown_rate, shown_floor = _format_decimal_pair(observed, min_candidate_pass_rate)
+        below_floor = observed < min_candidate_pass_rate
+    else:
+        rate_places = _decision_places(pass_rate, min_candidate_pass_rate)
+        shown_rate = _fmt_at(pass_rate, rate_places)
+        shown_floor = _fmt_at(min_candidate_pass_rate, rate_places)
+        below_floor = pass_rate < min_candidate_pass_rate
+    rate_detail = f"candidate pass rate {shown_rate}, minimum {shown_floor}"
+    if below_floor:
         reasons.append(f"FAIL pass rate: candidate is below the minimum ({rate_detail}).")
     else:
         reasons.append(f"PASS pass rate: candidate meets the minimum ({rate_detail}).")

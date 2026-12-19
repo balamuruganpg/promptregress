@@ -214,11 +214,7 @@ def point_from_run(run: RunResult, *, source: str) -> VariantPoint:
         cost = run.cost.exact_usd if run.cost.exact_usd is not None else run.cost.usd
     latency = run.mean_latency_ms
     score = run.mean_score
-    exact_score = (
-        sum((Fraction(row.score) for row in run.results), Fraction()) / len(run.results)
-        if run.results and math.isfinite(score)
-        else None
-    )
+    exact_score = run._exact_mean_score() if run.results and math.isfinite(score) else None
     exact_latency = (
         run._exact_total_latency_ms() / len(run.results)
         if run.results and (isinstance(latency, Fraction) or math.isfinite(latency))

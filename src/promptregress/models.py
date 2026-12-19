@@ -152,7 +152,12 @@ class CaseResult:
     input_length: int | None = None
     _exact_score: Fraction | None = field(default=None, repr=False, compare=False)
     _exact_scores: dict[str, Fraction] = field(default_factory=dict, repr=False, compare=False)
-    _exact_judge_scores: tuple[Fraction, ...] = field(default=(), repr=False, compare=False)
+    _exact_judge_scores: tuple[float | Decimal | Fraction, ...] = field(
+        default=(), repr=False, compare=False
+    )
+    _exact_sample_scores: tuple[float | Decimal | Fraction, ...] = field(
+        default=(), repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
@@ -205,6 +210,13 @@ class RunResult:
         if not self.results:
             return 0.0
         return float(mean(result.score for result in self.results))
+
+    def _exact_mean_score(self) -> Fraction:
+        if not self.results:
+            return Fraction()
+        return sum((Fraction(result.score) for result in self.results), Fraction()) / len(
+            self.results
+        )
 
     @property
     def pass_rate(self) -> float:

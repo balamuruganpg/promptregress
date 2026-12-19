@@ -34,6 +34,7 @@ on disk when they overflow. The reader restores those derived fields.
 import json
 import math
 import os
+from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from decimal import MAX_EMAX, MIN_EMIN, Context, Decimal, InvalidOperation
@@ -43,6 +44,7 @@ from typing import Any, TypeGuard
 from promptregress._numeric import (
     decimal_from_json_number,
     decimal_spelling,
+    is_finite_number,
     mean_latency_number,
     mean_latency_numbers,
 )
@@ -394,12 +396,11 @@ def ascii_sparkline(values: Sequence[_HistoryNumber]) -> str:
         if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
             chars.append("·")
             continue
-        number = float(value)
-        if not math.isfinite(number):
+        number = _metric_number(value)
+        if not is_finite_number(number):
             chars.append("·")
             continue
-        clamped = min(1.0, max(0.0, number))
-        index = 7 if clamped >= 1.0 else int(clamped * 8.0)
+        index = bisect_right((0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875), number)
         chars.append(_SPARK[index])
     return "".join(chars)
 

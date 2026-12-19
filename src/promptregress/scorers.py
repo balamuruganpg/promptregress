@@ -324,7 +324,7 @@ def _scorer_weight(kind: str, weights: Mapping[str, float] | None) -> float:
         raise ScoreError(f"Scorer weight for {kind!r} must be non-negative and finite") from exc
     if not math.isfinite(weight) or weight < 0:
         raise ScoreError(f"Scorer weight for {kind!r} must be non-negative and finite")
-    return weight
+    return raw
 
 
 def _score_one(case: Case, output: str, assertion: AssertionSpec) -> _Score:
@@ -346,7 +346,7 @@ def _score_one(case: Case, output: str, assertion: AssertionSpec) -> _Score:
         raise ScoreError(f"Scorer {kind!r} returned a non-numeric score") from exc
     if not math.isfinite(value):
         raise ScoreError(f"Scorer {kind!r} returned a non-finite score")
-    if scorer is llm_judge and isinstance(raw, (Decimal, Fraction)):
+    if scorer in (llm_judge, numeric_tolerance) and isinstance(raw, (Decimal, Fraction)):
         return raw
     return min(1.0, max(0.0, value))
 
@@ -610,7 +610,7 @@ def _tolerance(params: dict[str, Any]) -> float:
 
 
 @register_scorer("numeric_tolerance")
-def numeric_tolerance(output: str, case: Case, assertion: AssertionSpec) -> float:
+def numeric_tolerance(output: str, case: Case, assertion: AssertionSpec) -> float | Fraction:
     """Compare the first number in the output to ``value``.
 
     The first match of an optional sign, a decimal or integer, and an optional
@@ -638,11 +638,12 @@ def numeric_tolerance(output: str, case: Case, assertion: AssertionSpec) -> floa
         return 0.0
     if not math.isfinite(found):
         return 0.0
-    delta = abs(found - expected)
-    if delta <= tol:
+    delta = abs(Fraction(found) - Fraction(expected))
+    tolerance = Fraction(tol)
+    if delta <= tolerance:
         return 1.0
-    window = tol if tol > 0.0 else 1.0
-    return max(0.0, 1.0 - (delta - tol) / window)
+    window = tolerance or Fraction(1)
+    return max(Fraction(), 1 - (delta - tolerance) / window)
 
 
 # Two-row dynamic programming past this many cells is refused. The score is

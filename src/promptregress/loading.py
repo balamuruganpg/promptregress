@@ -903,7 +903,7 @@ def _parse_metadata(raw: Any, case_id: str) -> dict[str, Any]:
     return dict(raw)
 
 
-def _as_number(value: Any, label: str) -> float:
+def _as_number(value: Any, label: str) -> int | float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise SuiteError(f"{label} must be a number")
     try:
@@ -912,4 +912,4 @@ def _as_number(value: Any, label: str) -> float:
         raise SuiteError(f"{label} must be finite") from exc
     if not math.isfinite(number):
         raise SuiteError(f"{label} must be finite")
-    return number
+    return value if isinstance(value, int) else number

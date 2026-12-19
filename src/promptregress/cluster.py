@@ -16,8 +16,10 @@ import math
 import random
 from collections.abc import Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any, Protocol, cast, runtime_checkable
 
+from promptregress._numeric import fraction_to_float
 from promptregress.models import CaseResult, PairedRow
 from promptregress.scorers import _tfidf_vectors, _tokens
 
@@ -251,7 +253,7 @@ def cluster_failures(
                 label_terms=_top_terms(texts, indices, n_terms),
                 case_ids=case_ids,
                 size=len(case_ids),
-                mean_score_drop=sum(drops) / len(drops),
+                mean_score_drop=fraction_to_float(sum(drops, Fraction()) / len(drops)),
             )
         )
     clusters.sort(
@@ -260,11 +262,15 @@ def cluster_failures(
     return clusters
 
 
-def _failure_fields(item: PairedRow | CaseResult) -> tuple[str, str, float]:
+def _failure_fields(item: PairedRow | CaseResult) -> tuple[str, str, Fraction]:
     if isinstance(item, PairedRow):
-        return (item.case_id, item.candidate_output, item.baseline_score - item.candidate_score)
+        return (
+            item.case_id,
+            item.candidate_output,
+            Fraction(item.baseline_score) - Fraction(item.candidate_score),
+        )
     if isinstance(item, CaseResult):
-        return (item.case_id, item.output, 1.0 - item.score)
+        return (item.case_id, item.output, 1 - Fraction(item.score))
     raise TypeError("case_results must contain PairedRow or CaseResult items")
 
 

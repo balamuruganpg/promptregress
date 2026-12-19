@@ -209,7 +209,7 @@ def rank_runs(
     """
     if len(finished) < 2:
         raise MatrixError("A matrix needs at least two named configs")
-    ordered = sorted(finished, key=lambda item: (-item[1].mean_score, item[0].name))
+    ordered = sorted(finished, key=lambda item: (-item[1]._exact_mean_score(), item[0].name))
     best_config, best_run, _best_model = ordered[0]
     rows: list[MatrixRow] = []
     for rank, (config, run, model) in enumerate(ordered, start=1):

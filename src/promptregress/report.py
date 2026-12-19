@@ -5,12 +5,17 @@ import json
 import math
 from collections import Counter
 from collections.abc import Sequence
-from decimal import Decimal
+from decimal import ROUND_CEILING, Context, Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from promptregress._numeric import fraction_to_float, mean_latency_number, mean_latency_numbers
+from promptregress._numeric import (
+    exact_decimal_number,
+    fraction_to_float,
+    mean_latency_number,
+    mean_latency_numbers,
+)
 from promptregress.calibration import JUDGE_AGREEMENT_DEFINITION
 from promptregress.cluster import FailureCluster
 from promptregress.drift import DRIFT_DEFINITION
@@ -1310,6 +1315,35 @@ def _row_to_dict(row: PairedRow) -> dict[str, Any]:
     }
 
 
+def _component_numbers(
+    scores: Sequence[float], exact_scores: Sequence[float | Decimal | Fraction]
+) -> list[float | Decimal]:
+    """Publish the component digits used to calculate a mean and its pass bit."""
+    if len(scores) != len(exact_scores):
+        return list(scores)
+    numbers: list[float | Decimal] = []
+    context: Context | None = None
+    for value in exact_scores:
+        if not isinstance(value, Fraction):
+            numbers.append(value)
+            continue
+        try:
+            numbers.append(exact_decimal_number(value))
+        except ValueError:
+            if context is None:
+                denominator = math.lcm(
+                    *(score.denominator for score in exact_scores if isinstance(score, Fraction))
+                )
+                # Repeating decimals need enough digits that rounding upward
+                # cannot move a strictly below-floor mean onto the floor.
+                precision = max(
+                    34, Decimal(denominator).adjusted() + len(str(len(exact_scores))) + 3
+                )
+                context = Context(prec=precision, rounding=ROUND_CEILING)
+            numbers.append(context.divide(Decimal(value.numerator), Decimal(value.denominator)))
+    return numbers
+
+
 def _case_result_to_dict(result: CaseResult, *, exact_latency: bool) -> dict[str, Any]:
     payload = {
         "case_id": result.case_id,
@@ -1324,13 +1358,17 @@ def _case_result_to_dict(result: CaseResult, *, exact_latency: bool) -> dict[str
         "cached": result.cached,
         "error": result.error,
         "tags": list(result.tags),
-        "sample_scores": list(result.sample_scores),
+        "sample_scores": _component_numbers(result.sample_scores, result._exact_sample_scores),
         "sample_outputs": list(result.sample_outputs),
         "score_sd": result.score_sd,
         "n_samples": result.n_samples,
     }
     if result.judge_scores:
-        payload["judge_scores"] = [[label, score] for label, score in result.judge_scores]
+        labels, scores = zip(*result.judge_scores, strict=True)
+        numbers = _component_numbers(scores, result._exact_judge_scores)
+        payload["judge_scores"] = [
+            [label, number] for label, number in zip(labels, numbers, strict=True)
+        ]
     if (
         not exact_latency
         and isinstance(result.latency_ms, float)

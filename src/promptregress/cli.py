@@ -371,7 +371,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     compare_parser.add_argument(
         "--min-pass-rate",
-        type=float,
+        type=_parse_decimal,
         default=0.0,
         help=(
             "Fail when the candidate pass rate is below this value (default: 0). "
@@ -863,13 +863,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     calibrate_parser.add_argument(
         "--threshold",
-        type=_parse_calibration_decimal,
+        type=_parse_decimal,
         default=0.5,
         help="Pass cut for Cohen's kappa. A score at or above this is a pass (default: 0.5)",
     )
     calibrate_parser.add_argument(
         "--conformal-alpha",
-        type=_parse_calibration_decimal,
+        type=_parse_decimal,
         default=Decimal("0.1"),
         help=(
             "Split-conformal false-pass level in (0, 1). The report includes "
@@ -1679,7 +1679,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     verdict = evaluate_gate(
         comparison,
         max_regression=float(args.max_regression),
-        min_candidate_pass_rate=float(args.min_pass_rate),
+        min_candidate_pass_rate=args.min_pass_rate,
         require_significant=bool(args.require_significant),
         max_mean_drift=None if args.max_mean_drift is None else float(args.max_mean_drift),
         max_cost_usd=getattr(args, "max_cost_usd", None),
@@ -2171,7 +2171,7 @@ def _parse_cost_budget(value: str) -> Decimal:
         raise argparse.ArgumentTypeError(f"invalid dollar amount: {value!r}") from exc
 
 
-def _parse_calibration_decimal(value: str) -> Decimal:
+def _parse_decimal(value: str) -> Decimal:
     try:
         return Decimal(value)
     except InvalidOperation as exc:

@@ -8,11 +8,12 @@ from decimal import Decimal
 from fractions import Fraction
 
 from promptregress._numeric import (
-    binary_units,
     fraction_to_float,
     is_finite_number,
-    sqrt_ratio,
     terminating_decimal,
+)
+from promptregress._numeric import (
+    population_sd as _population_sd,
 )
 from promptregress.cache import ResponseCache
 from promptregress.models import Case, CaseResult, RunResult, Suite
@@ -30,6 +31,7 @@ from promptregress.scorers import (
     ScoringContext,
     _mean_score,
     _score_at_pass_floor,
+    _score_fraction,
     ensemble_judge_scores,
     score_case,
 )
@@ -319,14 +321,14 @@ def _aggregate_samples(samples: Sequence[CaseResult]) -> CaseResult:
     """
     count = len(samples)
     scores = [sample.score for sample in samples]
-    mean = _score_at_pass_floor(
-        _mean_score(
-            [
-                sample._exact_score if sample._exact_score is not None else sample.score
-                for sample in samples
-            ]
-        )
+    exact_scores = tuple(
+        sample._exact_score if sample._exact_score is not None else _score_fraction(sample.score)
+        for sample in samples
     )
+    exact_mean = sum(exact_scores, Fraction()) / count
+    mean = _score_at_pass_floor(exact_mean)
+    exact_judges: list[Fraction] = []
+    judge_scores = _mean_judge_scores(samples, exact_scores=exact_judges)
     errors = [
         f"sample {index}: {sample.error}" for index, sample in enumerate(samples) if sample.error
     ]
@@ -348,7 +350,10 @@ def _aggregate_samples(samples: Sequence[CaseResult]) -> CaseResult:
         sample_outputs=[sample.output for sample in samples],
         score_sd=_population_sd(scores),
         n_samples=count,
-        judge_scores=_mean_judge_scores(samples),
+        judge_scores=judge_scores,
+        _exact_score=exact_mean,
+        _exact_sample_scores=exact_scores,
+        _exact_judge_scores=tuple(exact_judges),
         case_input=first.case_input,
         source_line=first.source_line,
         input_length=first.input_length,
@@ -393,7 +398,9 @@ def _mean_scores(samples: Sequence[CaseResult]) -> dict[str, float]:
     return means
 
 
-def _mean_judge_scores(samples: Sequence[CaseResult]) -> tuple[tuple[str, float], ...]:
+def _mean_judge_scores(
+    samples: Sequence[CaseResult], *, exact_scores: list[Fraction] | None = None
+) -> tuple[tuple[str, float], ...]:
     """Average each judge across samples when every sample has the same labels."""
     panels = [sample.judge_scores for sample in samples]
     if not panels or any(not panel for panel in panels):
@@ -405,23 +412,15 @@ def _mean_judge_scores(samples: Sequence[CaseResult]) -> tuple[tuple[str, float]
     for index, label in enumerate(labels):
         total = sum(
             (
-                sample._exact_judge_scores[index]
+                _score_fraction(sample._exact_judge_scores[index])
                 if sample._exact_judge_scores
                 else Fraction(str(sample.judge_scores[index][1]))
                 for sample in samples
             ),
             Fraction(),
         )
-        means.append((label, _score_at_pass_floor(total / len(panels))))
+        mean = total / len(panels)
+        if exact_scores is not None:
+            exact_scores.append(mean)
+        means.append((label, _score_at_pass_floor(mean)))
     return tuple(means)
-
-
-def _population_sd(values: Sequence[float]) -> float:
-    """Population standard deviation. Divide by N. An empty input is ``0``."""
-    count = len(values)
-    if count == 0:
-        return 0.0
-    units, denominator = binary_units(values)
-    total = sum(units)
-    variance_numerator = count * sum(unit**2 for unit in units) - total**2
-    return sqrt_ratio(variance_numerator, (count * denominator) ** 2)

@@ -64,6 +64,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import Literal
 
+from promptregress._numeric import binary_units, sqrt_ratio
 from promptregress.irt import _report_score, fit_runs
 from promptregress.junit_xml import strip_unpaired_surrogates
 from promptregress.loading import (
@@ -1202,116 +1203,22 @@ def _wide_sum(values: Sequence[float]) -> float:
 
 
 def _pearson(left: Sequence[float], right: Sequence[float]) -> float | None:
-    """Pearson correlation. ``None`` when either side has no variance.
-
-    The value is the centered sum of products divided by the square root of
-    the two sums of squares. Squares near ``1e200`` overflow, a product of
-    two finite sums of squares can overflow, and squares near ``1e-200``
-    underflow to 0. Any of those collapses a correlation of -1 to 0 or to
-    "undefined", so a misfit is missed. The retry centers and scales each
-    side before squaring. Scaling does not change the correlation. A retry
-    that still has no variance is undefined, not a misfit.
-    """
+    """Pearson correlation with exact centering, including adjacent totals."""
     if len(left) != len(right) or len(left) < 2:
         return None
-    try:
-        sum_left, sum_right, product = _pearson_parts(left, right)
-    except OverflowError:
-        return _pearson_scaled(left, right)
-    if not (math.isfinite(sum_left) and math.isfinite(sum_right) and math.isfinite(product)):
-        return _pearson_scaled(left, right)
-    if sum_left == 0.0 or sum_right == 0.0:
-        return _pearson_scaled(left, right)
-    denominator = math.sqrt(sum_left * sum_right)
-    if not math.isfinite(denominator) or denominator == 0.0:
-        return _pearson_scaled(left, right)
-    value = product / denominator
-    if not math.isfinite(value):
-        return _pearson_scaled(left, right)
-    return value
-
-
-def _pearson_parts(left: Sequence[float], right: Sequence[float]) -> tuple[float, float, float]:
-    mean_left = math.fsum(left) / len(left)
-    mean_right = math.fsum(right) / len(right)
-    delta_left = [value - mean_left for value in left]
-    delta_right = [value - mean_right for value in right]
-    sum_left = math.fsum(value * value for value in delta_left)
-    sum_right = math.fsum(value * value for value in delta_right)
-    product = math.fsum(a * b for a, b in zip(delta_left, delta_right, strict=True))
-    return sum_left, sum_right, product
-
-
-def _pearson_scaled(left: Sequence[float], right: Sequence[float]) -> float | None:
-    left_unit = _unit_deviations(left)
-    right_unit = _unit_deviations(right)
-    if left_unit is None or right_unit is None:
+    count = len(left)
+    left_units, _ = binary_units(left)
+    right_units, _ = binary_units(right)
+    left_total, right_total = sum(left_units), sum(right_units)
+    centered_left = [count * value - left_total for value in left_units]
+    centered_right = [count * value - right_total for value in right_units]
+    sum_left = sum(value**2 for value in centered_left)
+    sum_right = sum(value**2 for value in centered_right)
+    if not sum_left or not sum_right:
         return None
-    sum_left = math.fsum(value * value for value in left_unit)
-    sum_right = math.fsum(value * value for value in right_unit)
-    if sum_left == 0.0 or sum_right == 0.0:
-        return None
-    product = math.fsum(a * b for a, b in zip(left_unit, right_unit, strict=True))
-    return product / math.sqrt(sum_left * sum_right)
-
-
-def _unit_deviations(values: Sequence[float]) -> list[float] | None:
-    """Centered values scaled so the largest absolute deviation is 1."""
-    deviations = _centered(values)
-    if deviations is None:
-        return None
-    peak = max(abs(value) for value in deviations)
-    if peak == 0.0 or not math.isfinite(peak):
-        return None
-    return [value / peak for value in deviations]
-
-
-def _centered(values: Sequence[float]) -> list[float] | None:
-    """Deviations from the mean. ``None`` when every value is equal.
-
-    Shift by the first value so a tiny gap between large values stays
-    exact. If that shift is not finite, scale by the largest magnitude
-    first. The two steps are an affine transform with positive scale.
-    """
-    ref = float(values[0])
-    shifted = [float(value) - ref for value in values]
-    if all(math.isfinite(item) for item in shifted):
-        center = _mean(shifted)
-        if math.isfinite(center):
-            deviations = [item - center for item in shifted]
-            if all(math.isfinite(item) for item in deviations):
-                if all(item == 0.0 for item in deviations):
-                    return None
-                return deviations
-    try:
-        peak = max(abs(float(value)) for value in values)
-    except OverflowError:
-        return None
-    if peak == 0.0 or not math.isfinite(peak):
-        return None
-    scaled = [float(value) / peak for value in values]
-    center = math.fsum(scaled) / len(scaled)
-    deviations = [item - center for item in scaled]
-    if not all(math.isfinite(item) for item in deviations):
-        return None
-    if all(item == 0.0 for item in deviations):
-        return None
-    return deviations
-
-
-def _mean(values: Sequence[float]) -> float:
-    """``math.fsum(values) / len(values)``, dividing first if ``fsum`` overflows."""
-    count = len(values)
-    try:
-        return math.fsum(values) / count
-    except OverflowError:
-        first = values[0]
-        if all(value == first for value in values):
-            return float(first)
-        try:
-            return math.fsum(value / count for value in values)
-        except OverflowError:
-            return math.inf
+    cross = sum(a * b for a, b in zip(centered_left, centered_right, strict=True))
+    magnitude = sqrt_ratio(cross**2, sum_left * sum_right)
+    return -magnitude if cross < 0 else magnitude
 
 
 def _read_json_value(path: str | Path) -> object | None:

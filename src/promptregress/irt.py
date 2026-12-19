@@ -611,6 +611,7 @@ def _case_result(item: object, label: str, index: int) -> CaseResult:
     if not isinstance(raw_tags, list) or not all(isinstance(tag, str) for tag in raw_tags):
         raise ValueError(f"{label}: results[{index}].tags must be a list of strings")
     sample_scores = _optional_numbers(item, "sample_scores", label, index)
+    judge_scores = _optional_judge_scores(item, label, index)
     sample_outputs = _optional_strings(item, "sample_outputs", label, index)
     n_samples = _optional_samples(item, label, index)
     _check_sample_consistency(item, label, index, n_samples, sample_scores, sample_outputs)
@@ -631,7 +632,13 @@ def _case_result(item: object, label: str, index: int) -> CaseResult:
         sample_outputs=sample_outputs,
         score_sd=_optional_float(item, "score_sd", label, index),
         n_samples=n_samples,
-        judge_scores=_optional_judge_scores(item, label, index),
+        judge_scores=judge_scores,
+        _exact_sample_scores=tuple(_component_number(value) for value in item["sample_scores"])
+        if n_samples > 1 and sample_scores
+        else (),
+        _exact_judge_scores=tuple(_component_number(entry[1]) for entry in item["judge_scores"])
+        if judge_scores
+        else (),
         input_length=_optional_count(item, "input_length", label, index)
         if "input_length" in item
         else None,
@@ -746,7 +753,7 @@ def _optional_judge_scores(
             or len(entry) != 2
             or not isinstance(entry[0], str)
             or isinstance(entry[1], bool)
-            or not isinstance(entry[1], (int, float))
+            or not isinstance(entry[1], (int, float, Decimal))
         ):
             raise ValueError(
                 f"{label}: results[{index}].judge_scores entries must be [label, score]"
@@ -825,11 +832,34 @@ def _require_finite(value: object, label: str) -> float:
 
 
 def _report_score(value: object, label: str, *, floor: float = GRADED_MEAN_FLOOR) -> float:
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError(f"{label} must be a finite number")
+        rounded = float(value)
+        if not math.isfinite(rounded):
+            raise ValueError(f"{label} must be a finite number")
+        if rounded == floor and value < Decimal(str(floor)):
+            return math.nextafter(rounded, -math.inf)
+        return rounded
     rounded = _require_finite(value, label)
+    if isinstance(value, int):
+        return value
     if isinstance(value, _ReportFloat) and rounded == floor:
         if decimal_from_json_number(value.source) < Decimal(str(floor)):
             return math.nextafter(rounded, -math.inf)
     return rounded
+
+
+def _component_number(value: int | float | Decimal) -> float | Decimal:
+    """Keep the source digits of a validated report component."""
+    if isinstance(value, _ReportFloat):
+        try:
+            exact = decimal_from_json_number(value.source)
+        except InvalidOperation:
+            # A finite rounded score can have an exponent below Decimal's range.
+            return float(value)
+        return float(value) if exact == Decimal(str(value)) else exact
+    return value
 
 
 def _check_int(value: int, label: str) -> None:
