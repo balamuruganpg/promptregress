@@ -38,7 +38,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
-from typing import Any, cast, overload
+from typing import Any, Literal, cast, overload
 
 from promptregress._numeric import (
     cosine_products,
@@ -352,9 +352,13 @@ def _score_one(case: Case, output: str, assertion: AssertionSpec) -> _Score:
         raise ScoreError(f"Scorer {kind!r} returned a non-numeric score") from exc
     if not math.isfinite(value):
         raise ScoreError(f"Scorer {kind!r} returned a non-finite score")
-    if scorer in (llm_judge, numeric_tolerance, levenshtein, trace_match) and isinstance(
-        raw, (Decimal, Fraction)
-    ):
+    if scorer in (
+        llm_judge,
+        numeric_tolerance,
+        levenshtein,
+        trace_match,
+        tfidf_cosine,
+    ) and isinstance(raw, (Decimal, Fraction)):
         return raw
     return min(1.0, max(0.0, value))
 
@@ -738,7 +742,21 @@ def _tokens(text: str, mode: str, ngram: int) -> list[str]:
     return [" ".join(words[index : index + ngram]) for index in range(len(words) - ngram + 1)]
 
 
-def _tfidf_vectors(docs: list[list[str]], *, normalize_tf: bool = True) -> list[dict[str, float]]:
+@overload
+def _tfidf_vectors(
+    docs: list[list[str]], *, normalize_tf: Literal[True] = True
+) -> list[dict[str, float]]: ...
+
+
+@overload
+def _tfidf_vectors(
+    docs: list[list[str]], *, normalize_tf: Literal[False]
+) -> list[dict[str, Fraction]]: ...
+
+
+def _tfidf_vectors(
+    docs: list[list[str]], *, normalize_tf: bool = True
+) -> list[dict[str, float]] | list[dict[str, Fraction]]:
     """Smoothed TF-IDF so identical documents still have cosine 1.
 
     With two documents, unsmoothed IDF is 0 for every shared term, which
@@ -759,22 +777,31 @@ def _tfidf_vectors(docs: list[list[str]], *, normalize_tf: bool = True) -> list[
         for token in seen:
             document_frequency[token] = document_frequency.get(token, 0) + 1
     n_docs = float(len(docs))
+    idfs = {
+        token: math.log((1.0 + n_docs) / (1.0 + frequency)) + 1.0
+        for token, frequency in document_frequency.items()
+    }
+    if not normalize_tf:
+        # Cosine cancels each document's total. Multiply counts in exact
+        # units so repeating a document preserves its vector's direction.
+        return [
+            {token: count * Fraction(idfs[token]) for token, count in seen.items()}
+            for seen in counts
+        ]
     vectors: list[dict[str, float]] = []
     for seen in counts:
         total = float(sum(seen.values()))
         vector: dict[str, float] = {}
         if total > 0.0:
             for token, count in seen.items():
-                # Cosine cancels each document's total. Retain integer counts
-                # when only its direction matters, before rounding any weights.
-                tf = count / total if normalize_tf else float(count)
-                idf = math.log((1.0 + n_docs) / (1.0 + document_frequency[token])) + 1.0
-                vector[token] = tf * idf
+                vector[token] = (count / total) * idfs[token]
         vectors.append(vector)
     return vectors
 
 
-def _cosine(left: dict[str, float], right: dict[str, float]) -> float:
+def _cosine(
+    left: Mapping[str, float | Fraction], right: Mapping[str, float | Fraction]
+) -> float | Fraction:
     if left and left == right:
         return 1.0
     tokens = left.keys() | right.keys()
@@ -784,6 +811,9 @@ def _cosine(left: dict[str, float], right: dict[str, float]) -> float:
     )
     if not norms:
         return 0.0
+    root = math.isqrt(norms)
+    if root * root == norms:
+        return Fraction(dot, root)
     score = sqrt_ratio(dot * dot, norms)
     if score == GRADED_MEAN_FLOOR and 4 * dot * dot < norms:
         return math.nextafter(score, 0.0)
@@ -791,7 +821,7 @@ def _cosine(left: dict[str, float], right: dict[str, float]) -> float:
 
 
 @register_scorer("tfidf_cosine")
-def tfidf_cosine(output: str, case: Case, assertion: AssertionSpec) -> float:
+def tfidf_cosine(output: str, case: Case, assertion: AssertionSpec) -> float | Fraction:
     """Cosine similarity of smoothed TF-IDF vectors over the output and target.
 
     ``params.mode`` is ``word`` (default) or ``char``. ``params.ngram`` is the

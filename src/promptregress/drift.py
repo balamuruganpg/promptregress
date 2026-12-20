@@ -18,7 +18,7 @@ from itertools import chain
 from statistics import mean
 
 from promptregress._numeric import cosine_products, sqrt_ratio
-from promptregress.cluster import Embedder
+from promptregress.cluster import Embedder, _cosine_distance
 from promptregress.models import Comparison, DriftCase, DriftSummary
 
 DRIFT_DEFINITION = (
@@ -36,11 +36,7 @@ def cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:
     difference). One zero vector returns ``0``. A non-finite cosine returns
     ``0``. Unequal dimensions raise ``ValueError``.
     """
-    if len(left) != len(right):
-        raise ValueError("embedding vectors must share a dimension")
-    if not left:
-        raise ValueError("embedding vectors must be non-empty")
-    if not all(math.isfinite(value) for value in chain(left, right)):
+    if not _finite_pair(left, right):
         return 0.0
     # Each vector's common denominator cancels in the cosine. Integer products
     # preserve the dot product and squared norms across the full float range.
@@ -49,6 +45,14 @@ def cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:
         return 1.0 if not any(left) and not any(right) else 0.0
     cosine = sqrt_ratio(dot * dot, norms)
     return -cosine if dot < 0 else cosine
+
+
+def _finite_pair(left: Sequence[float], right: Sequence[float]) -> bool:
+    if len(left) != len(right):
+        raise ValueError("embedding vectors must share a dimension")
+    if not left:
+        raise ValueError("embedding vectors must be non-empty")
+    return all(math.isfinite(value) for value in chain(left, right))
 
 
 def measure_drift(
@@ -103,4 +107,9 @@ def _pair_drift(embedder: Embedder, baseline: str, candidate: str) -> float:
     vectors = embedder.embed([baseline, candidate])
     if len(vectors) != 2:
         raise ValueError("embedder returned a different number of vectors than texts")
-    return 1.0 - cosine_similarity(vectors[0], vectors[1])
+    left, right = vectors
+    if not _finite_pair(left, right):
+        return 1.0
+    if not any(left) and not any(right):
+        return 0.0
+    return _cosine_distance(left, right)

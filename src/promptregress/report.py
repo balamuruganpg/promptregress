@@ -51,6 +51,7 @@ from promptregress.models import (
     SliceSummary,
 )
 from promptregress.pricing import cost_delta
+from promptregress.scorers import _score_at_pass_floor, _score_fraction
 
 
 def write_json(
@@ -829,6 +830,9 @@ def run_to_dict(
         if exact_latency
         else result.total_latency_ms
     )
+    judge_scale = _component_scale(
+        [score for item in result.results for score in item._exact_judge_scores]
+    )
     payload: dict[str, Any] = {
         "suite_name": result.suite_name,
         "config_name": result.config_name,
@@ -847,7 +851,8 @@ def run_to_dict(
         "n_cached": result.n_cached,
         "stability": _stability_to_dict(result),
         "results": [
-            _case_result_to_dict(item, exact_latency=exact_latency) for item in result.results
+            _case_result_to_dict(item, exact_latency=exact_latency, judge_scale=judge_scale)
+            for item in result.results
         ],
     }
     if result.cost is not None:
@@ -1306,8 +1311,8 @@ def _row_to_dict(row: PairedRow) -> dict[str, Any]:
         "case_id": row.case_id,
         "baseline_output": row.baseline_output,
         "candidate_output": row.candidate_output,
-        "baseline_score": _published_score(row.baseline_score),
-        "candidate_score": _published_score(row.candidate_score),
+        "baseline_score": row.baseline_score,
+        "candidate_score": row.candidate_score,
         "diff": _json_score_difference(row.diff),
         "baseline_passed": row.baseline_passed,
         "candidate_passed": row.candidate_passed,
@@ -1316,22 +1321,27 @@ def _row_to_dict(row: PairedRow) -> dict[str, Any]:
     }
 
 
-def _published_score(value: float | Decimal) -> float | Decimal:
-    """Spell integral binary64 scores exactly when their JSON spelling loses units."""
-    if isinstance(value, float) and value.is_integer() and value != Decimal(str(value)):
-        return int(value)
-    return value
+def _component_scale(exact_scores: Sequence[float | Decimal | Fraction]) -> int:
+    """Use a shared decimal grid fine enough for terminating score differences."""
+    bits = max(
+        (value.denominator.bit_length() for value in map(_score_fraction, exact_scores)), default=1
+    )
+    scale: int = 10 ** max(34, 2 * bits + len(str(len(exact_scores))) + 3)
+    return scale
 
 
 def _component_numbers(
-    scores: Sequence[float], exact_scores: Sequence[float | Decimal | Fraction]
+    scores: Sequence[float],
+    exact_scores: Sequence[float | Decimal | Fraction],
+    *,
+    scale: int | None = None,
 ) -> list[float | Decimal]:
     """Publish the component digits used to calculate a mean and its pass bit."""
     if len(scores) != len(exact_scores):
         return list(scores)
     numbers: list[float | Decimal] = []
-    scale: int | None = None
-    for value in exact_scores:
+    repeating: dict[int, Fraction] = {}
+    for index, value in enumerate(exact_scores):
         if not isinstance(value, Fraction):
             numbers.append(value)
             continue
@@ -1339,24 +1349,32 @@ def _component_numbers(
             numbers.append(exact_decimal_number(value))
         except ValueError:
             if scale is None:
-                denominator = math.lcm(
-                    *(score.denominator for score in exact_scores if isinstance(score, Fraction))
-                )
-                # Use a shared absolute decimal grid, fine enough to preserve
-                # the floor and contain every terminating difference between
-                # components (including binary64 rounding midpoints).
-                places = max(34, denominator.bit_length() + len(str(len(exact_scores))) + 3)
-                scale = 10**places
-            numbers.append(terminating_decimal(Fraction(math.ceil(value * scale), scale)))
+                scale = _component_scale(exact_scores)
+            repeating[index] = value
+            numbers.append(terminating_decimal(Fraction(round(value * scale), scale)))
+    if repeating and scale is not None:
+        # Nearest rounding cancels complementary residuals on this grid.
+        # When the exact mean lies at a float midpoint or the graded floor,
+        # direct all repeating components to the side that preserves it.
+        exact_mean = sum(map(_score_fraction, exact_scores), Fraction()) / len(exact_scores)
+        shown_mean = sum(map(_score_fraction, numbers), Fraction()) / len(numbers)
+        exact_score = _score_at_pass_floor(exact_mean)
+        shown_score = _score_at_pass_floor(shown_mean)
+        if shown_score != exact_score:
+            rounding = math.ceil if shown_score < exact_score else math.floor
+            for index, value in repeating.items():
+                numbers[index] = terminating_decimal(Fraction(rounding(value * scale), scale))
     return numbers
 
 
-def _case_result_to_dict(result: CaseResult, *, exact_latency: bool) -> dict[str, Any]:
-    payload = {
+def _case_result_to_dict(
+    result: CaseResult, *, exact_latency: bool, judge_scale: int
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "case_id": result.case_id,
         "output": result.output,
         "scores": dict(result.scores),
-        "score": _published_score(result.score),
+        "score": result.score,
         "passed": result.passed,
         "latency_ms": _json_exact_latency(result.latency_ms, exact_float=exact_latency),
         "prompt_tokens": result.prompt_tokens,
@@ -1370,6 +1388,16 @@ def _case_result_to_dict(result: CaseResult, *, exact_latency: bool) -> dict[str
         "score_sd": result.score_sd,
         "n_samples": result.n_samples,
     }
+    # Explicit source units disambiguate JSON number spellings that could
+    # otherwise be loaded as a different numeric type.
+    if isinstance(result.score, Decimal):
+        payload["score_decimal"] = True
+    elif (
+        isinstance(result.score, float)
+        and result.score.is_integer()
+        and result.score != Decimal(str(result.score))
+    ):
+        payload["score_binary64"] = True
     if result.n_samples > 1:
         # Older reports may contain just one of the sample lists. Preserve
         # the omission so the re-exported report still satisfies validation.
@@ -1379,7 +1407,7 @@ def _case_result_to_dict(result: CaseResult, *, exact_latency: bool) -> dict[str
             del payload["sample_scores"]
     if result.judge_scores:
         labels, scores = zip(*result.judge_scores, strict=True)
-        numbers = _component_numbers(scores, result._exact_judge_scores)
+        numbers = _component_numbers(scores, result._exact_judge_scores, scale=judge_scale)
         payload["judge_scores"] = [
             [label, number] for label, number in zip(labels, numbers, strict=True)
         ]

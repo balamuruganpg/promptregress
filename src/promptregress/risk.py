@@ -825,9 +825,7 @@ def _fit_scale(
         exact_center = sum(map(Fraction, values), Fraction()) / n
         center = float(exact_center)
         std = _population_std(values)
-        means.append(
-            exact_center if any(not isinstance(value, float) for value in values) else center
-        )
+        means.append(exact_center if exact_center != center else center)
         scales.append(1.0 if std == 0.0 else std)
     return tuple(means), tuple(scales)
 
@@ -930,8 +928,9 @@ def _require_finite_params(weights: Sequence[float], intercept: float) -> None:
 
 
 def _sigmoid(value: float) -> float:
-    if value >= 0.0:
+    if value >= -700.0:
         return 1.0 / (1.0 + math.exp(-value))
+    # Switch forms in the far negative tail to avoid exp overflow.
     exp_value = math.exp(value)
     return exp_value / (1.0 + exp_value)
 

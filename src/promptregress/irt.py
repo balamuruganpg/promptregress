@@ -41,7 +41,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal, overload
 
-from promptregress._numeric import decimal_from_json_number
+from promptregress._numeric import decimal_from_json_number, decimal_spelling, is_finite_number
 from promptregress.gate import _column_places, _fmt_at
 from promptregress.loading import _JSONFloat as _ReportFloat
 from promptregress.loading import loads_strict_json, strip_utf8_bom_text
@@ -195,7 +195,7 @@ def response_matrix(
     runs: Sequence[RunResult],
     *,
     response: str = "score",
-) -> tuple[list[str], list[str], list[list[float]], list[str]]:
+) -> tuple[list[str], list[str], list[list[float | Decimal]], list[str]]:
     """Align runs into ``matrix[model][case]``.
 
     Case order follows the first run. Every run must contain exactly that
@@ -215,7 +215,7 @@ def response_matrix(
         raise ValueError(f"Duplicate case id in {runs[0].config_name}")
     expected = set(case_ids)
     notes: list[str] = []
-    matrix: list[list[float]] = []
+    matrix: list[list[float | Decimal]] = []
     names: list[str] = []
     literal_names = {run.config_name for run in runs}
     next_suffix: dict[str, int] = {}
@@ -226,14 +226,15 @@ def response_matrix(
                 f"Run {run.config_name!r} case ids do not match {runs[0].config_name!r}. "
                 "IRT does not impute missing cases."
             )
-        row: list[float] = []
+        row: list[float | Decimal] = []
         for case_id in case_ids:
             result = found[case_id]
+            value: float | Decimal
             if response == "passed":
                 value = 1.0 if result.passed else 0.0
             else:
-                value = float(result.score)
-            if not math.isfinite(value):
+                value = result.score
+            if not is_finite_number(value):
                 raise ValueError(f"Non-finite score for {run.config_name} case {case_id}")
             if value < 0.0 or value > 1.0:
                 notes.append(
@@ -255,13 +256,13 @@ def response_matrix(
     return names, case_ids, matrix, notes
 
 
-def _responses_identical(rows: Sequence[Sequence[float]]) -> bool:
+def _responses_identical(rows: Sequence[Sequence[float | Decimal]]) -> bool:
     """True when multiple models all gave the same responses."""
     return len(rows) > 1 and all(row == rows[0] for row in rows[1:])
 
 
 def _abilities_from_rows(
-    rows: Sequence[Sequence[float]], model_names: Sequence[str]
+    rows: Sequence[Sequence[float | Decimal]], model_names: Sequence[str]
 ) -> list[ModelAbility]:
     """Rank exact row means and round only after centering the displayed theta."""
     means = [_response_total(row) / len(row) for row in rows]
@@ -278,12 +279,12 @@ def _abilities_from_rows(
     return ranked
 
 
-def _response_total(row: Sequence[float]) -> Fraction:
+def _response_total(row: Sequence[float | Decimal]) -> Fraction:
     return sum(map(Fraction, row), Fraction())
 
 
 def fit_2pl(
-    matrix: Sequence[Sequence[float]],
+    matrix: Sequence[Sequence[float | Decimal]],
     *,
     case_ids: Sequence[str],
     model_names: Sequence[str],
@@ -334,7 +335,7 @@ def fit_2pl(
             for case_index, observed in enumerate(row):
                 gap = ability[model_index] - difficulty[case_index]
                 probability = _sigmoid(discrimination[case_index] * gap)
-                residual = probability - observed
+                residual = probability - float(observed)
                 grad_theta[model_index] += residual * discrimination[case_index]
                 grad_b[case_index] += residual * (-discrimination[case_index])
                 grad_a[case_index] += residual * gap
@@ -544,10 +545,10 @@ def _clip(value: float, low: float, high: float) -> float:
 
 
 def _checked_matrix(
-    matrix: Sequence[Sequence[float]],
+    matrix: Sequence[Sequence[float | Decimal]],
     case_ids: Sequence[str],
     model_names: Sequence[str],
-) -> list[list[float]]:
+) -> list[list[float | Decimal]]:
     if len(matrix) != len(model_names):
         raise ValueError("matrix must have one row per model")
     if not case_ids:
@@ -556,19 +557,19 @@ def _checked_matrix(
         raise ValueError("case ids must be unique")
     if not model_names:
         raise ValueError("IRT needs at least one model")
-    rows: list[list[float]] = []
+    rows: list[list[float | Decimal]] = []
+    decimal_units = any(isinstance(value, Decimal) for row in matrix for value in row)
     width = len(case_ids)
     for row in matrix:
         if len(row) != width:
             raise ValueError("every matrix row must have one entry per case")
-        values: list[float] = []
+        values: list[float | Decimal] = []
         for value in row:
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
+            if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
                 raise ValueError("matrix entries must be finite numbers in [0, 1]")
-            number = float(value)
-            if not math.isfinite(number) or number < 0.0 or number > 1.0:
+            if not is_finite_number(value) or value < 0.0 or value > 1.0:
                 raise ValueError("matrix entries must be finite numbers in [0, 1]")
-            values.append(number)
+            values.append(decimal_spelling(value) if decimal_units else float(value))
         rows.append(values)
     return rows
 
@@ -584,7 +585,26 @@ def _case_result(item: object, label: str, index: int) -> CaseResult:
         raise ValueError(f"{label}: results[{index}] is missing {exc.args[0]}") from exc
     if not isinstance(case_id, str):
         raise ValueError(f"{label}: results[{index}].case_id must be a string")
-    score_value = _report_score(score, f"{label}: results[{index}].score", preserve_fractional=True)
+    score_label = f"{label}: results[{index}].score"
+    decimal_units = _optional_bool(item, "score_decimal", label, index)
+    binary_units = _optional_bool(item, "score_binary64", label, index)
+    if decimal_units and binary_units:
+        raise ValueError(f"{score_label} has conflicting numeric units")
+    if decimal_units:
+        if isinstance(score, bool) or not isinstance(score, (int, float, Decimal)):
+            raise ValueError(f"{score_label} must be a finite number")
+        score = (
+            decimal_from_json_number(score.source)
+            if isinstance(score, _ReportFloat)
+            else decimal_spelling(score)
+        )
+    score_value: float | Decimal
+    if binary_units:
+        score_value = _require_finite(
+            float(score) if isinstance(score, Decimal) else score, score_label
+        )
+    else:
+        score_value = _report_score(score, score_label, preserve_fractional=True)
     if not isinstance(passed, bool):
         raise ValueError(f"{label}: results[{index}].passed must be a boolean")
     output = item.get("output", "")
@@ -864,12 +884,12 @@ def _report_score(
         rounded = float(value)
         if not math.isfinite(rounded):
             raise ValueError(f"{label} must be a finite number")
+        if preserve_fractional:
+            return value
         if rounded == floor and value < Decimal(str(floor)):
             return math.nextafter(rounded, -math.inf)
         if value != rounded and value == value.to_integral_value():
             return int(value)
-        if preserve_fractional and value != rounded:
-            return value
         return rounded
     rounded = _require_finite(value, label)
     if isinstance(value, int):

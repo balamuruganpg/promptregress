@@ -300,12 +300,21 @@ def _shorthand_effect(target: Path, payload: object) -> tuple[list[float | Decim
         diffs.append(exact)
     if not diffs:
         raise ValueError(f"{target}: comparison report has no per-case diffs")
-    # Use the exact decimal spelling for the ordinary float tokens too. Keep
-    # the historical float list for callers of reports without extra digits.
-    source_diffs = [decimal_spelling(value) for value in diffs]
-    return (
-        source_diffs if any(isinstance(value, Decimal) for value in diffs) else diffs
-    ), cohens_dz(source_diffs)
+    # The report reader distinguishes exact integers from coarse scientific
+    # spellings that retain their binary64 units. Preserve those units for
+    # entirely integral differences.
+    if all(
+        isinstance(value, int) or (isinstance(value, float) and value.is_integer())
+        for value in diffs
+    ):
+        return diffs, cohens_dz(diffs)
+    # Keep the historical float list when it gives the same effect size.
+    # Otherwise return the exact source units used in the paired moments.
+    source_diffs: list[float | Decimal] = [decimal_spelling(value) for value in diffs]
+    effect = cohens_dz(source_diffs)
+    if any(isinstance(value, Decimal) for value in diffs) or cohens_dz(diffs) != effect:
+        return source_diffs, effect
+    return diffs, effect
 
 
 def required_n_to_dict(estimate: RequiredN) -> dict[str, object]:

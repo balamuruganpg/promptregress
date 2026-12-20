@@ -933,7 +933,7 @@ def _parse_metadata(raw: Any, case_id: str) -> dict[str, Any]:
     return dict(raw)
 
 
-def _as_number(value: Any, label: str) -> int | float | Decimal:
+def _as_number(value: object, label: str) -> int | float | Decimal:
     if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         raise SuiteError(f"{label} must be a number")
     try:

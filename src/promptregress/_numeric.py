@@ -155,7 +155,9 @@ def binary_units(values: Sequence[float | Fraction]) -> tuple[list[int], int]:
     return [numerator * (denominator // divisor) for numerator, divisor in ratios], denominator
 
 
-def cosine_products(left: Sequence[float], right: Sequence[float]) -> tuple[int, int]:
+def cosine_products(
+    left: Sequence[float | Fraction], right: Sequence[float | Fraction]
+) -> tuple[int, int]:
     """Return the exact dot product and product of squared norms in common units."""
     left_units, _ = binary_units(left)
     right_units, _ = binary_units(right)
