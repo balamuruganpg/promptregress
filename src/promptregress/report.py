@@ -5,7 +5,7 @@ import json
 import math
 from collections import Counter
 from collections.abc import Sequence
-from decimal import ROUND_CEILING, Context, Decimal
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -15,6 +15,7 @@ from promptregress._numeric import (
     fraction_to_float,
     mean_latency_number,
     mean_latency_numbers,
+    terminating_decimal,
 )
 from promptregress.calibration import JUDGE_AGREEMENT_DEFINITION
 from promptregress.cluster import FailureCluster
@@ -1230,8 +1231,8 @@ def _html_case_group(
         '        <tbody class="case" '
         f'data-index="{index}" '
         f'data-case-id="{_html(row.case_id)}" '
-        f'data-baseline-score="{row.baseline_score!r}" '
-        f'data-candidate-score="{row.candidate_score!r}" '
+        f'data-baseline-score="{row.baseline_score}" '
+        f'data-candidate-score="{row.candidate_score}" '
         f'data-delta="{row.diff!r}" '
         f'data-drift="{drift_sort}" '
         f'data-latency="{latency_text}" '
@@ -1305,14 +1306,21 @@ def _row_to_dict(row: PairedRow) -> dict[str, Any]:
         "case_id": row.case_id,
         "baseline_output": row.baseline_output,
         "candidate_output": row.candidate_output,
-        "baseline_score": row.baseline_score,
-        "candidate_score": row.candidate_score,
+        "baseline_score": _published_score(row.baseline_score),
+        "candidate_score": _published_score(row.candidate_score),
         "diff": _json_score_difference(row.diff),
         "baseline_passed": row.baseline_passed,
         "candidate_passed": row.candidate_passed,
         "outcome": row.outcome,
         "tags": list(row.tags),
     }
+
+
+def _published_score(value: float | Decimal) -> float | Decimal:
+    """Spell integral binary64 scores exactly when their JSON spelling loses units."""
+    if isinstance(value, float) and value.is_integer() and value != Decimal(str(value)):
+        return int(value)
+    return value
 
 
 def _component_numbers(
@@ -1322,7 +1330,7 @@ def _component_numbers(
     if len(scores) != len(exact_scores):
         return list(scores)
     numbers: list[float | Decimal] = []
-    context: Context | None = None
+    scale: int | None = None
     for value in exact_scores:
         if not isinstance(value, Fraction):
             numbers.append(value)
@@ -1330,17 +1338,16 @@ def _component_numbers(
         try:
             numbers.append(exact_decimal_number(value))
         except ValueError:
-            if context is None:
+            if scale is None:
                 denominator = math.lcm(
                     *(score.denominator for score in exact_scores if isinstance(score, Fraction))
                 )
-                # Repeating decimals need enough digits that rounding upward
-                # cannot move a strictly below-floor mean onto the floor.
-                precision = max(
-                    34, Decimal(denominator).adjusted() + len(str(len(exact_scores))) + 3
-                )
-                context = Context(prec=precision, rounding=ROUND_CEILING)
-            numbers.append(context.divide(Decimal(value.numerator), Decimal(value.denominator)))
+                # Use a shared absolute decimal grid, fine enough to preserve
+                # the floor and contain every terminating difference between
+                # components (including binary64 rounding midpoints).
+                places = max(34, denominator.bit_length() + len(str(len(exact_scores))) + 3)
+                scale = 10**places
+            numbers.append(terminating_decimal(Fraction(math.ceil(value * scale), scale)))
     return numbers
 
 
@@ -1349,7 +1356,7 @@ def _case_result_to_dict(result: CaseResult, *, exact_latency: bool) -> dict[str
         "case_id": result.case_id,
         "output": result.output,
         "scores": dict(result.scores),
-        "score": result.score,
+        "score": _published_score(result.score),
         "passed": result.passed,
         "latency_ms": _json_exact_latency(result.latency_ms, exact_float=exact_latency),
         "prompt_tokens": result.prompt_tokens,

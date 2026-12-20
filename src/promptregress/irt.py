@@ -39,7 +39,7 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, overload
 
 from promptregress._numeric import decimal_from_json_number
 from promptregress.gate import _column_places, _fmt_at
@@ -584,7 +584,7 @@ def _case_result(item: object, label: str, index: int) -> CaseResult:
         raise ValueError(f"{label}: results[{index}] is missing {exc.args[0]}") from exc
     if not isinstance(case_id, str):
         raise ValueError(f"{label}: results[{index}].case_id must be a string")
-    score_value = _report_score(score, f"{label}: results[{index}].score")
+    score_value = _report_score(score, f"{label}: results[{index}].score", preserve_fractional=True)
     if not isinstance(passed, bool):
         raise ValueError(f"{label}: results[{index}].passed must be a boolean")
     output = item.get("output", "")
@@ -831,7 +831,33 @@ def _require_finite(value: object, label: str) -> float:
     return number
 
 
-def _report_score(value: object, label: str, *, floor: float = GRADED_MEAN_FLOOR) -> float:
+@overload
+def _report_score(
+    value: object,
+    label: str,
+    *,
+    floor: float = GRADED_MEAN_FLOOR,
+    preserve_fractional: Literal[False] = False,
+) -> float: ...
+
+
+@overload
+def _report_score(
+    value: object,
+    label: str,
+    *,
+    floor: float = GRADED_MEAN_FLOOR,
+    preserve_fractional: Literal[True],
+) -> float | Decimal: ...
+
+
+def _report_score(
+    value: object,
+    label: str,
+    *,
+    floor: float = GRADED_MEAN_FLOOR,
+    preserve_fractional: bool = False,
+) -> float | Decimal:
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise ValueError(f"{label} must be a finite number")
@@ -842,6 +868,8 @@ def _report_score(value: object, label: str, *, floor: float = GRADED_MEAN_FLOOR
             return math.nextafter(rounded, -math.inf)
         if value != rounded and value == value.to_integral_value():
             return int(value)
+        if preserve_fractional and value != rounded:
+            return value
         return rounded
     rounded = _require_finite(value, label)
     if isinstance(value, int):
@@ -849,7 +877,14 @@ def _report_score(value: object, label: str, *, floor: float = GRADED_MEAN_FLOOR
     if isinstance(value, _ReportFloat):
         exact = _component_number(value)
         if isinstance(exact, Decimal):
-            return _report_score(exact, label, floor=floor)
+            # Preserve the public floor projection while retaining other
+            # source digits on case scores used for strict comparisons.
+            if rounded == floor and exact < Decimal(str(floor)):
+                return math.nextafter(rounded, -math.inf)
+            if exact == exact.to_integral_value():
+                return int(exact)
+            if preserve_fractional:
+                return exact
     return rounded
 
 
@@ -863,12 +898,13 @@ def _component_number(value: int | float | Decimal) -> float | Decimal:
             return float(value)
         if exact != Decimal(str(value)):
             return exact
-        # A full integer spelling (including a decimal point or e0) can
-        # coincide with the shortest scientific notation of a binary float
-        # even when its units digit was lost by that float.
+        # Fine-grained integer spellings can coincide with the shortest
+        # scientific notation of a binary float even when digits were lost.
+        # Keep source precision when its decimal unit is at most a float step.
+        # Coarse, round-tripping scientific spellings retain legacy float units.
         exponent = exact.as_tuple().exponent
-        if isinstance(exponent, int) and exponent <= 0:
-            if exact == exact.to_integral_value() and exact != value:
+        if isinstance(exponent, int) and exact == exact.to_integral_value() and exact != value:
+            if exponent <= 0 or Decimal((0, (1,), exponent)) <= Decimal.from_float(math.ulp(value)):
                 return exact
         return float(value)
     return value

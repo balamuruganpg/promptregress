@@ -44,18 +44,23 @@ puts only one class on either side raises :class:`RiskRefusal` (a
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-from statistics import mean
 
-from promptregress._numeric import population_sd
+from promptregress._numeric import (
+    decimal_spelling,
+    exact_decimal_number,
+    fraction_to_float,
+    population_sd,
+    score_fractions,
+)
 from promptregress.drift import summarize_drift
 from promptregress.history import is_history_record
 from promptregress.irt import _ReportFloat, run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
-from promptregress.loading import loads_strict_json, strip_utf8_bom_text
+from promptregress.loading import _dumps_with_decimals, loads_strict_json, strip_utf8_bom_text
 from promptregress.models import (
     DEFAULT_BOOTSTRAP_RESAMPLES,
     DEFAULT_BOOTSTRAP_SEED,
@@ -126,7 +131,7 @@ class LabeledCase:
 
     case_id: str
     comparison_index: int
-    features: tuple[float, ...]
+    features: tuple[float | Decimal, ...]
     label: int
 
 
@@ -162,7 +167,7 @@ class RiskModel:
     feature_names: tuple[str, ...]
     coefficients: tuple[float, ...]
     intercept: float
-    means: tuple[float, ...]
+    means: tuple[float | Fraction, ...]
     scales: tuple[float, ...]
     learning_rate: float
     iterations: int
@@ -173,9 +178,10 @@ class RiskModel:
     n_holdout: int
     holdout_auc: float
     holdout_split: str
+    _decimal_score_units: bool = field(default=False, repr=False)
 
 
-def case_features(case: CaseResult) -> tuple[float, ...]:
+def case_features(case: CaseResult) -> tuple[float | Decimal, ...]:
     """Baseline-side feature row. Order is :data:`FEATURE_NAMES`.
 
     The candidate result is not an argument. Input length is the character
@@ -184,8 +190,8 @@ def case_features(case: CaseResult) -> tuple[float, ...]:
     indicators are presence in ``scores``, not the subscore value.
     """
     case_id = _require_case_id(case, "baseline")
-    score = _finite(case.score, f"case {case_id!r} baseline score")
-    latency = _finite(case.latency_ms, f"case {case_id!r} baseline latency_ms")
+    _finite(case.score, f"case {case_id!r} baseline score")
+    _finite(case.latency_ms, f"case {case_id!r} baseline latency_ms")
     if not isinstance(case.case_input, str):
         raise ValueError(f"case {case_id!r} input must be a string")
     length = case.input_length
@@ -201,8 +207,8 @@ def case_features(case: CaseResult) -> tuple[float, ...]:
     if not isinstance(case.scores, dict) or not all(isinstance(key, str) for key in case.scores):
         raise ValueError(f"case {case_id!r} scores must map scorer kinds to numbers")
     features = (
-        score,
-        latency,
+        case.score,
+        case.latency_ms,
         _finite(input_length, f"case {case_id!r} input length"),
         float(len(case.output)),
         float(len(case.tags)),
@@ -216,7 +222,7 @@ def case_features(case: CaseResult) -> tuple[float, ...]:
     return features
 
 
-def regression_label(baseline_score: float, candidate_score: float) -> int:
+def regression_label(baseline_score: float | Decimal, candidate_score: float | Decimal) -> int:
     """1 when ``candidate_score < baseline_score``, else 0.
 
     The comparison report's tie band (``1e-12``) is not applied. A tiny
@@ -224,7 +230,8 @@ def regression_label(baseline_score: float, candidate_score: float) -> int:
     """
     _finite(baseline_score, "baseline score")
     _finite(candidate_score, "candidate score")
-    return 1 if candidate_score < baseline_score else 0
+    base, cand = score_fractions((baseline_score, candidate_score))
+    return 1 if cand < base else 0
 
 
 def labeled_cases(comparison: Comparison, *, comparison_index: int = 0) -> list[LabeledCase]:
@@ -295,8 +302,10 @@ def train(
             n_comparisons=n_comparisons,
         )
     train_rows, hold_rows, split_name = _split(examples, n_comparisons, fraction)
-    means, scales = _fit_scale([row.features for row in train_rows])
-    train_x = [_standardize(row.features, means, scales) for row in train_rows]
+    decimal_scores = any(isinstance(row.features[0], Decimal) for row in train_rows)
+    features = [_feature_units(row.features, decimal_scores) for row in train_rows]
+    means, scales = _fit_scale(features)
+    train_x = [_standardize(row, means, scales) for row in features]
     weights, intercept = _fit_logistic(
         train_x,
         [row.label for row in train_rows],
@@ -306,7 +315,10 @@ def train(
     )
     _require_finite_params(weights, intercept)
     hold_scores = [
-        _predict_probability(row.features, means, scales, weights, intercept) for row in hold_rows
+        _predict_probability(
+            _feature_units(row.features, decimal_scores), means, scales, weights, intercept
+        )
+        for row in hold_rows
     ]
     auc = roc_auc([row.label for row in hold_rows], hold_scores)
     return RiskModel(
@@ -324,6 +336,7 @@ def train(
         n_holdout=len(hold_rows),
         holdout_auc=auc,
         holdout_split=split_name,
+        _decimal_score_units=decimal_scores,
     )
 
 
@@ -358,7 +371,8 @@ def rank_cases(
     kept = min(top_features, len(model.feature_names))
     ranked: list[CaseRisk] = []
     for case, probability in zip(cases, predict_proba(model, cases), strict=True):
-        standardized = _standardize(case_features(case), model.means, model.scales)
+        features = _feature_units(case_features(case), model._decimal_score_units)
+        standardized = _standardize(features, model.means, model.scales)
         contributions = _top_contributions(model, standardized, kept)
         ranked.append(
             CaseRisk(
@@ -527,7 +541,7 @@ def risk_to_dict(
         "intercept": model.intercept,
         "feature_names": list(model.feature_names),
         "coefficients": list(model.coefficients),
-        "means": list(model.means),
+        "means": [_mean_number(center) for center in model.means],
         "scales": list(model.scales),
         "note": RISK_NOTE,
         "target": target,
@@ -606,7 +620,16 @@ def write_risk_json(payload: Mapping[str, object], path: str | Path) -> None:
 
     The write is atomic. A short write leaves the previous file in place.
     """
-    atomic_write_text(path, json.dumps(payload, indent=2, allow_nan=False) + "\n")
+    atomic_write_text(path, _dumps_with_decimals(dict(payload), indent=2, allow_nan=False) + "\n")
+
+
+def _mean_number(center: float | Fraction) -> float | Decimal:
+    if isinstance(center, Fraction):
+        try:
+            return exact_decimal_number(center)
+        except ValueError:
+            return float(center)
+    return center
 
 
 def _case_risk_to_dict(item: CaseRisk, observed: Mapping[str, int] | None) -> dict[str, object]:
@@ -667,14 +690,14 @@ def _feature_matrix(
     cases: Sequence[CaseResult],
     *,
     what: str,
-) -> list[tuple[float, ...]]:
+) -> list[tuple[float | Decimal, ...]]:
     if isinstance(cases, (str, bytes)):
         raise ValueError(f"{what} cases must be a sequence of case results")
     if len(cases) == 0:
         raise ValueError(f"{what} needs at least one case")
     ids = [_require_case_id(case, "baseline") for case in cases]
     _reject_duplicate_ids(ids, "baseline")
-    rows: list[tuple[float, ...]] = []
+    rows: list[tuple[float | Decimal, ...]] = []
     width = len(model.feature_names)
     if width != len(FEATURE_NAMES) or len(model.coefficients) != width:
         raise ValueError("model feature width does not match FEATURE_NAMES")
@@ -686,8 +709,16 @@ def _feature_matrix(
             raise ValueError(
                 f"case {case.case_id!r} has {len(row)} features; the model expects {width}"
             )
-        rows.append(row)
+        rows.append(_feature_units(row, model._decimal_score_units))
     return rows
+
+
+def _feature_units(
+    row: tuple[float | Decimal, ...], decimal_scores: bool
+) -> tuple[float | Decimal, ...]:
+    if decimal_scores:
+        return (decimal_spelling(row[0]), *row[1:])
+    return row
 
 
 def _pairs(comparison: Comparison) -> list[tuple[CaseResult, CaseResult]]:
@@ -771,36 +802,39 @@ def _label_counts(rows: Sequence[LabeledCase]) -> dict[int, int]:
     return counts
 
 
-def _population_std(values: Sequence[float]) -> float:
+def _population_std(values: Sequence[float | Decimal]) -> float:
     """Population standard deviation, rounded once from the exact variance."""
     if not values:
         raise ValueError("population std needs at least one value")
-    return population_sd(values)
+    return population_sd([Fraction(value) for value in values])
 
 
 def _fit_scale(
-    rows: Sequence[Sequence[float]],
-) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    rows: Sequence[Sequence[float | Decimal]],
+) -> tuple[tuple[float | Fraction, ...], tuple[float, ...]]:
     n = len(rows)
     if n == 0:
         raise ValueError("standardization needs at least one row")
     width = len(rows[0])
-    means: list[float] = []
+    means: list[float | Fraction] = []
     scales: list[float] = []
     if any(len(row) != width for row in rows):
         raise ValueError("feature rows must have the same length")
     for column in range(width):
         values = [row[column] for row in rows]
-        center = mean(values)
+        exact_center = sum(map(Fraction, values), Fraction()) / n
+        center = float(exact_center)
         std = _population_std(values)
-        means.append(center)
+        means.append(
+            exact_center if any(not isinstance(value, float) for value in values) else center
+        )
         scales.append(1.0 if std == 0.0 else std)
     return tuple(means), tuple(scales)
 
 
 def _standardize(
-    row: Sequence[float],
-    means: Sequence[float],
+    row: Sequence[float | Decimal],
+    means: Sequence[float | Fraction],
     scales: Sequence[float],
 ) -> list[float]:
     if not (len(row) == len(means) == len(scales)):
@@ -814,7 +848,9 @@ def _standardize(
     return standardized
 
 
-def _standardized_value(value: float, center: float, scale: float) -> float:
+def _standardized_value(value: float | Decimal, center: float | Fraction, scale: float) -> float:
+    if not isinstance(value, float) or isinstance(center, Fraction):
+        return fraction_to_float((Fraction(value) - Fraction(center)) / Fraction(scale))
     gap = value - center
     if math.isinf(gap):
         # Rescale before subtracting so a representable quotient survives.
@@ -860,8 +896,8 @@ def _logit(weights: Sequence[float], intercept: float, row: Sequence[float]) -> 
 
 
 def _predict_probability(
-    row: Sequence[float],
-    means: Sequence[float],
+    row: Sequence[float | Decimal],
+    means: Sequence[float | Fraction],
     scales: Sequence[float],
     weights: Sequence[float],
     intercept: float,

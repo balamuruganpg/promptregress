@@ -78,6 +78,7 @@ import tempfile
 import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, suppress
+from decimal import Decimal
 from fractions import Fraction
 from glob import escape
 from io import BytesIO
@@ -875,7 +876,7 @@ def render_junit_xml(
     return _serialize(root)
 
 
-def format_score(value: float) -> str:
+def format_score(value: float | Decimal) -> str:
     """Format a score the way failure text and annotations print it."""
     return _fmt_precise(value)
 

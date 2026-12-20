@@ -10,13 +10,14 @@ from bisect import bisect_left
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import yaml
 
-from promptregress._numeric import decimal_from_json_number
+from promptregress._numeric import decimal_from_json_number, terminating_decimal
 from promptregress.models import AssertionSpec, Case, ScoringConfig, Suite
 
 
@@ -471,8 +472,15 @@ class _SuiteYAMLLoader(_StrictLoader):
     def construct_suite_float(self, node: yaml.ScalarNode) -> float:
         value: float = self.construct_yaml_float(node)
         token = node.value.replace("_", "")
-        # YAML also has sexagesimal floats and special infinity/NaN tokens.
-        if ":" not in token and token.lower().lstrip("+-") not in {".inf", ".nan"}:
+        if ":" in token:
+            # Expand the base-60 spelling exactly, including the fractional
+            # seconds. Decimal arithmetic with the default context can lose digits.
+            exact = Fraction()
+            for part in token.lstrip("+-").split(":"):
+                exact = exact * 60 + Fraction(part)
+            token = str(terminating_decimal(-exact if token.startswith("-") else exact))
+        # Special infinity/NaN tokens have no finite decimal spelling.
+        if token.lower().lstrip("+-") not in {".inf", ".nan"}:
             self.float_sources[id(value)] = (value, token)
         return value
 

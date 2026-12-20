@@ -16,10 +16,11 @@ import math
 import random
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Context, Decimal, localcontext
 from fractions import Fraction
 from typing import Any, Protocol, cast, runtime_checkable
 
-from promptregress._numeric import fraction_to_float
+from promptregress._numeric import cosine_products, fraction_to_float, score_fractions
 from promptregress.models import CaseResult, PairedRow
 from promptregress.scorers import _tfidf_vectors, _tokens
 
@@ -264,10 +265,11 @@ def cluster_failures(
 
 def _failure_fields(item: PairedRow | CaseResult) -> tuple[str, str, Fraction]:
     if isinstance(item, PairedRow):
+        base, cand = score_fractions((item.baseline_score, item.candidate_score))
         return (
             item.case_id,
             item.candidate_output,
-            Fraction(item.baseline_score) - Fraction(item.candidate_score),
+            base - cand,
         )
     if isinstance(item, CaseResult):
         return (item.case_id, item.output, 1 - Fraction(item.score))
@@ -308,14 +310,16 @@ def _l2_normalize(vector: Sequence[float]) -> list[float]:
     return [value / norm for value in scaled]
 
 
-def _dot(left: Sequence[float], right: Sequence[float]) -> float:
-    return sum(a * b for a, b in zip(left, right, strict=True))
-
-
 def _cosine_distance(left: Sequence[float], right: Sequence[float]) -> float:
-    cosine = _dot(_l2_normalize(left), _l2_normalize(right))
-    cosine = min(1.0, max(-1.0, cosine))
-    return 1.0 - cosine
+    dot, norms = cosine_products(left, right)
+    if not norms:
+        return 1.0
+    with localcontext(Context(prec=40)):
+        norm = Decimal(norms).sqrt()
+        if dot > 0:
+            # Rationalize 1 - cos to avoid cancellation for nearby directions.
+            return float(Decimal(norms - dot * dot) / (norm * (norm + dot)))
+        return float(1 - Decimal(dot) / norm)
 
 
 def _check_seed(seed: int) -> None:

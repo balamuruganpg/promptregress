@@ -529,20 +529,29 @@ def _column_places(values: Sequence[float]) -> int:
     return places
 
 
-def _distinct_column_places(values: Sequence[float | None]) -> int:
+def _distinct_column_places(values: Sequence[float | Decimal | None]) -> int:
     """Recheck distinctness at the precision actually used by the whole column."""
     distinct = {value for value in values if value is not None and math.isfinite(value)}
     distinct.add(0.0)
-    places = _column_places(list(distinct))
+    if any(isinstance(value, Decimal) for value in distinct):
+        places = 6
+        while len({Decimal(_fmt_at(value, places)) for value in distinct}) < len(distinct):
+            places += 1
+        return places
+    places = _column_places([value for value in distinct if not isinstance(value, Decimal)])
     # Increasing precision for one pair can make another pair round alike.
     while len({float(_fmt_at(value, places)) for value in distinct}) < len(distinct):
         places += 1
     return places
 
 
-def _fmt_pair(left: float, right: float) -> tuple[str, str]:
+def _fmt_pair(left: float | Decimal, right: float | Decimal) -> tuple[str, str]:
     """Format two numbers at the same precision, preserving their order."""
-    places = 6 if left == right else _decision_places(left, right)
+    if isinstance(left, Decimal) or isinstance(right, Decimal):
+        left, right = decimal_spelling(left), decimal_spelling(right)
+        places = _distinct_column_places([left, right])
+    else:
+        places = 6 if left == right else _decision_places(left, right)
     return _fmt_at(left, places), _fmt_at(right, places)
 
 

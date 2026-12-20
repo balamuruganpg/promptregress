@@ -21,6 +21,13 @@ def decimal_spelling(value: int | float | Decimal) -> Decimal:
     return Decimal(str(value)) if isinstance(value, float) else Decimal(value)
 
 
+def score_fractions(values: Sequence[float | Decimal]) -> list[Fraction]:
+    """Use consistent source units for a group containing precise decimal scores."""
+    if any(isinstance(value, Decimal) for value in values):
+        return [Fraction(decimal_spelling(value)) for value in values]
+    return [Fraction(value) for value in values]
+
+
 def fraction_to_float(value: Fraction) -> float:
     """Round once to a float, returning signed infinity for overflow."""
     try:
@@ -146,6 +153,15 @@ def binary_units(values: Sequence[float | Fraction]) -> tuple[list[int], int]:
     ratios = [value.as_integer_ratio() for value in values]
     denominator = math.lcm(*(divisor for _, divisor in ratios))
     return [numerator * (denominator // divisor) for numerator, divisor in ratios], denominator
+
+
+def cosine_products(left: Sequence[float], right: Sequence[float]) -> tuple[int, int]:
+    """Return the exact dot product and product of squared norms in common units."""
+    left_units, _ = binary_units(left)
+    right_units, _ = binary_units(right)
+    dot = sum(a * b for a, b in zip(left_units, right_units, strict=True))
+    norms = sum(a * a for a in left_units) * sum(b * b for b in right_units)
+    return dot, norms
 
 
 def format_fraction(value: Fraction, places: int) -> str:

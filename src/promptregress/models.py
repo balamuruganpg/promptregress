@@ -14,6 +14,7 @@ from promptregress._numeric import (
     fraction_to_float,
     interpolated_percentile,
     is_finite_number,
+    score_fractions,
     terminating_decimal,
 )
 
@@ -133,7 +134,7 @@ class CaseResult:
     case_id: str
     output: str
     scores: dict[str, float]
-    score: float
+    score: float | Decimal
     passed: bool
     latency_ms: int | float | Decimal
     error: str | None = None
@@ -207,16 +208,18 @@ class RunResult:
 
     @property
     def mean_score(self) -> float:
-        if not self.results:
-            return 0.0
-        return float(mean(result.score for result in self.results))
+        return float(self._exact_mean_score())
 
-    def _exact_mean_score(self) -> Fraction:
+    def _exact_mean_score(self, *, decimal_units: bool = False) -> Fraction:
         if not self.results:
             return Fraction()
-        return sum((Fraction(result.score) for result in self.results), Fraction()) / len(
-            self.results
+        scores = [result.score for result in self.results]
+        values = (
+            [Fraction(decimal_spelling(score)) for score in scores]
+            if decimal_units
+            else score_fractions(scores)
         )
+        return sum(values, Fraction()) / len(values)
 
     @property
     def pass_rate(self) -> float:
@@ -350,8 +353,8 @@ class PairedRow:
     case_id: str
     baseline_output: str
     candidate_output: str
-    baseline_score: float
-    candidate_score: float
+    baseline_score: float | Decimal
+    candidate_score: float | Decimal
     diff: float
     baseline_passed: bool
     candidate_passed: bool

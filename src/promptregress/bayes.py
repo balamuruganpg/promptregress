@@ -84,6 +84,7 @@ import json
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
@@ -659,7 +660,11 @@ def _require_passed(case: CaseResult, side: str) -> None:
 
 
 def _finite_score(value: object, label: str) -> float:
-    number = _as_float(value, f"{label} must be a finite number")
+    number = (
+        float(value)
+        if isinstance(value, Decimal)
+        else _as_float(value, f"{label} must be a finite number")
+    )
     if not math.isfinite(number):
         raise ValueError(f"{label} must be a finite number")
     return number

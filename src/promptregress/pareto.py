@@ -203,7 +203,7 @@ def dominates(winner: VariantPoint, loser: VariantPoint, axes: Sequence[str]) ->
     return strict
 
 
-def point_from_run(run: RunResult, *, source: str) -> VariantPoint:
+def point_from_run(run: RunResult, *, source: str, decimal_units: bool = False) -> VariantPoint:
     """Build a point from a loaded run's mean score, cost, and mean latency.
 
     ``cost.usd`` of null, and a run with no cost estimate, are a missing
@@ -213,8 +213,8 @@ def point_from_run(run: RunResult, *, source: str) -> VariantPoint:
     if run.cost is not None and run.cost.usd is not None:
         cost = run.cost.exact_usd if run.cost.exact_usd is not None else run.cost.usd
     latency = run.mean_latency_ms
-    score = run.mean_score
-    exact_score = run._exact_mean_score() if run.results and math.isfinite(score) else None
+    exact_score = run._exact_mean_score(decimal_units=decimal_units)
+    score = float(exact_score)
     exact_latency = (
         run._exact_total_latency_ms() / len(run.results)
         if run.results and (isinstance(latency, Fraction) or math.isfinite(latency))
@@ -228,7 +228,7 @@ def point_from_run(run: RunResult, *, source: str) -> VariantPoint:
             latency_ms=latency,
             source=source,
             exact_latency_ms=exact_latency,
-            exact_score=exact_score,
+            exact_score=exact_score if run.results else None,
         )
     )
 
@@ -242,7 +242,7 @@ def load_variant_file(path: str | Path) -> list[VariantPoint]:
     """
     target = Path(path)
     payload = _read_json_object(target)
-    return _points_from_payload(payload, target)
+    return _points_for_runs(_runs_from_payload(payload, target))
 
 
 def load_variants(paths: Sequence[str | Path]) -> list[VariantPoint]:
@@ -251,7 +251,14 @@ def load_variants(paths: Sequence[str | Path]) -> list[VariantPoint]:
     Repeated default comparison names are qualified by input report number.
     Other duplicate names are reported by :func:`pareto_frontier`.
     """
-    reports = [load_variant_file(path) for path in paths]
+    loaded = [_runs_from_payload(_read_json_object(Path(path)), Path(path)) for path in paths]
+    decimal_units = any(
+        isinstance(case.score, Decimal)
+        for report in loaded
+        for run, _ in report
+        for case in run.results
+    )
+    reports = [_points_for_runs(report, decimal_units=decimal_units) for report in loaded]
     names = _pooled_config_names([[point.name for point in points] for points in reports])
     return [
         replace(point, name=name)
@@ -761,7 +768,7 @@ def _order_key(point: VariantPoint, axes: Sequence[str]) -> tuple[object, ...]:
     return tuple(parts)
 
 
-def _points_from_payload(payload: dict[str, Any], path: Path) -> list[VariantPoint]:
+def _runs_from_payload(payload: dict[str, Any], path: Path) -> list[tuple[RunResult, str]]:
     if "baseline" in payload or "candidate" in payload:
         baseline = payload.get("baseline")
         candidate = payload.get("candidate")
@@ -770,11 +777,11 @@ def _points_from_payload(payload: dict[str, Any], path: Path) -> list[VariantPoi
                 f"{path}: comparison report needs object fields 'baseline' and 'candidate'"
             )
         return [
-            _point_from_side(baseline, path, "baseline"),
-            _point_from_side(candidate, path, "candidate"),
+            _run_from_side(baseline, path, "baseline"),
+            _run_from_side(candidate, path, "candidate"),
         ]
     if "config_name" in payload and "results" in payload:
-        return [_point_from_side(payload, path, None)]
+        return [_run_from_side(payload, path, None)]
     if "rows" in payload and "best" in payload:
         raise ValueError(
             f"{path}: matrix ranking JSON stores mean_score but not per-config cost or "
@@ -792,11 +799,22 @@ def _points_from_payload(payload: dict[str, Any], path: Path) -> list[VariantPoi
     )
 
 
-def _point_from_side(raw: dict[str, Any], path: Path, side: str | None) -> VariantPoint:
+def _run_from_side(raw: dict[str, Any], path: Path, side: str | None) -> tuple[RunResult, str]:
     label = str(path) if side is None else f"{path} {side}"
     source = str(path) if side is None else f"{path} ({side})"
     run = run_from_dict(raw, label=label)
-    return point_from_run(run, source=source)
+    return run, source
+
+
+def _points_for_runs(
+    runs: Sequence[tuple[RunResult, str]], *, decimal_units: bool = False
+) -> list[VariantPoint]:
+    # Precise decimal scores and ordinary report floats must share units
+    # across the frontier, including when they came from separate reports.
+    decimal_units = decimal_units or any(
+        isinstance(case.score, Decimal) for run, _ in runs for case in run.results
+    )
+    return [point_from_run(run, source=source, decimal_units=decimal_units) for run, source in runs]
 
 
 def _read_json_object(path: Path) -> dict[str, Any]:

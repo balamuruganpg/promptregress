@@ -34,6 +34,7 @@ from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 
+from promptregress._numeric import decimal_spelling
 from promptregress.irt import _component_number
 from promptregress.loading import _JSONFloat, loads_strict_json, strip_utf8_bom_text
 from promptregress.risk import _comparison_from_payload
@@ -299,7 +300,12 @@ def _shorthand_effect(target: Path, payload: object) -> tuple[list[float | Decim
         diffs.append(exact)
     if not diffs:
         raise ValueError(f"{target}: comparison report has no per-case diffs")
-    return diffs, cohens_dz(diffs)
+    # Use the exact decimal spelling for the ordinary float tokens too. Keep
+    # the historical float list for callers of reports without extra digits.
+    source_diffs = [decimal_spelling(value) for value in diffs]
+    return (
+        source_diffs if any(isinstance(value, Decimal) for value in diffs) else diffs
+    ), cohens_dz(source_diffs)
 
 
 def required_n_to_dict(estimate: RequiredN) -> dict[str, object]:

@@ -40,7 +40,13 @@ from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from typing import Any, cast, overload
 
-from promptregress._numeric import decimal_from_json_number, decimal_spelling, is_finite_number
+from promptregress._numeric import (
+    cosine_products,
+    decimal_from_json_number,
+    decimal_spelling,
+    is_finite_number,
+    sqrt_ratio,
+)
 from promptregress.models import AssertionSpec, Case
 from promptregress.providers import (
     EchoProvider,
@@ -732,7 +738,7 @@ def _tokens(text: str, mode: str, ngram: int) -> list[str]:
     return [" ".join(words[index : index + ngram]) for index in range(len(words) - ngram + 1)]
 
 
-def _tfidf_vectors(docs: list[list[str]]) -> list[dict[str, float]]:
+def _tfidf_vectors(docs: list[list[str]], *, normalize_tf: bool = True) -> list[dict[str, float]]:
     """Smoothed TF-IDF so identical documents still have cosine 1.
 
     With two documents, unsmoothed IDF is 0 for every shared term, which
@@ -759,7 +765,9 @@ def _tfidf_vectors(docs: list[list[str]]) -> list[dict[str, float]]:
         vector: dict[str, float] = {}
         if total > 0.0:
             for token, count in seen.items():
-                tf = count / total
+                # Cosine cancels each document's total. Retain integer counts
+                # when only its direction matters, before rounding any weights.
+                tf = count / total if normalize_tf else float(count)
                 idf = math.log((1.0 + n_docs) / (1.0 + document_frequency[token])) + 1.0
                 vector[token] = tf * idf
         vectors.append(vector)
@@ -769,13 +777,17 @@ def _tfidf_vectors(docs: list[list[str]]) -> list[dict[str, float]]:
 def _cosine(left: dict[str, float], right: dict[str, float]) -> float:
     if left and left == right:
         return 1.0
-    dot = sum(weight * right.get(token, 0.0) for token, weight in left.items())
-    left_norm = math.sqrt(sum(weight * weight for weight in left.values()))
-    right_norm = math.sqrt(sum(weight * weight for weight in right.values()))
-    if left_norm == 0.0 or right_norm == 0.0:
+    tokens = left.keys() | right.keys()
+    dot, norms = cosine_products(
+        [left.get(token, 0.0) for token in tokens],
+        [right.get(token, 0.0) for token in tokens],
+    )
+    if not norms:
         return 0.0
-    score = dot / (left_norm * right_norm)
-    return min(1.0, max(0.0, score))
+    score = sqrt_ratio(dot * dot, norms)
+    if score == GRADED_MEAN_FLOOR and 4 * dot * dot < norms:
+        return math.nextafter(score, 0.0)
+    return score
 
 
 @register_scorer("tfidf_cosine")
@@ -809,7 +821,7 @@ def tfidf_cosine(output: str, case: Case, assertion: AssertionSpec) -> float:
         return 1.0 if left_folded == right_folded else 0.0
     if not left_tokens or not right_tokens:
         return 0.0
-    vectors = _tfidf_vectors([left_tokens, right_tokens])
+    vectors = _tfidf_vectors([left_tokens, right_tokens], normalize_tf=False)
     return _cosine(vectors[0], vectors[1])
 
 

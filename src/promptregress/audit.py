@@ -678,6 +678,11 @@ def _canonical_json(value: object, *, path: tuple[str | None, ...] = ()) -> str:
                 floor = EXACT_PASS_FLOOR if key in EXACT_KINDS else GRADED_MEAN_FLOOR
             else:
                 floor = None
+            if score_path == ("score",):
+                score = _report_score(value, "score", preserve_fractional=True)
+                if isinstance(score, Decimal):
+                    return _canonical_decimal(value)
+                return str(int(score)) if score == int(score) else json.dumps(score)
             if floor is not None and value == floor:
                 return json.dumps(_report_score(value, "score", floor=floor))
     if isinstance(value, (int, _RoundedNumber)) and not isinstance(value, bool):
@@ -1089,7 +1094,7 @@ def _dedupe_configs(
     return order, ignored
 
 
-def _signature(run: RunResult) -> tuple[tuple[str, float, bool], ...]:
+def _signature(run: RunResult) -> tuple[tuple[str, float | Decimal, bool], ...]:
     indexed = _index_cases(run)
     return tuple(
         (case_id, indexed[case_id].score, indexed[case_id].passed) for case_id in sorted(indexed)
@@ -1113,7 +1118,7 @@ def _index_cases(run: RunResult) -> dict[str, CaseResult]:
         message = (
             f"config {run.config_name!r} case {result.case_id!r} score must be a finite number"
         )
-        if isinstance(score, bool) or not isinstance(score, (int, float)):
+        if isinstance(score, bool) or not isinstance(score, (int, float, Decimal)):
             raise ValueError(message)
         try:
             number = float(score)

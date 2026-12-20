@@ -10,7 +10,12 @@ from fractions import Fraction
 from statistics import NormalDist
 from statistics import mean as exact_mean
 
-from promptregress._numeric import binary_units, fraction_to_float, linear_percentile
+from promptregress._numeric import (
+    binary_units,
+    fraction_to_float,
+    linear_percentile,
+    score_fractions,
+)
 from promptregress.calibration import judge_agreement_for_run
 from promptregress.models import (
     DEFAULT_BOOTSTRAP_RESAMPLES,
@@ -262,7 +267,8 @@ def compare_runs(
         other = candidate_map[result.case_id]
         if not math.isfinite(result.score) or not math.isfinite(other.score):
             raise ValueError("diffs must be finite")
-        raw_diff = Fraction(other.score) - Fraction(result.score)
+        base_score, cand_score = score_fractions((result.score, other.score))
+        raw_diff = cand_score - base_score
         if abs(raw_diff) <= _TIE_EPS:
             raw_diff = Fraction()
             outcome: Outcome = "tie"

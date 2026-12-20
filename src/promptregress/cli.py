@@ -84,7 +84,7 @@ from promptregress.junit_xml import (
     render_junit_xml,
     strip_unpaired_surrogates,
 )
-from promptregress.loading import SuiteError, load_suite, suite_schema_path
+from promptregress.loading import SuiteError, _dumps_with_decimals, load_suite, suite_schema_path
 from promptregress.matrix import (
     MatrixConfig,
     load_matrix,
@@ -1832,7 +1832,10 @@ def _cmd_flaky(args: argparse.Namespace) -> int:
         )
     print(format_flaky(report), end="")
     if args.out:
-        _write_json(str(args.out), flaky_to_dict(report))
+        atomic_write_text(
+            str(args.out),
+            _dumps_with_decimals(flaky_to_dict(report), indent=2, allow_nan=False) + "\n",
+        )
     tripped = () if rate is None else failing_cases(report, rate)
     for case in tripped:
         flip_rate = case.flip_rate
@@ -2054,7 +2057,7 @@ def _cmd_risk(args: argparse.Namespace) -> int:
     if args.out:
         write_risk_json(payload, str(args.out))
     if args.json:
-        print(json.dumps(payload, indent=2, allow_nan=False))
+        print(_dumps_with_decimals(payload, indent=2, allow_nan=False))
     else:
         print(
             format_risk(

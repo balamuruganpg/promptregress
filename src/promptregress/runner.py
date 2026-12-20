@@ -321,7 +321,7 @@ def _aggregate_samples(samples: Sequence[CaseResult]) -> CaseResult:
     counted as 0. ``cached`` is true only when every sample was a cache hit.
     """
     count = len(samples)
-    scores = [sample.score for sample in samples]
+    scores = [float(sample.score) for sample in samples]
     exact_scores = tuple(
         sample._exact_score if sample._exact_score is not None else _score_fraction(sample.score)
         for sample in samples

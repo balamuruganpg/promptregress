@@ -28,11 +28,12 @@ import math
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-from statistics import mean, pvariance
+from statistics import pvariance
 
-from promptregress._numeric import sqrt_ratio
+from promptregress._numeric import decimal_spelling, score_fractions, sqrt_ratio
 from promptregress.baseline import _NAME, _saved_at, baselines_dir, load_baseline
 from promptregress.gate import _distinct_column_places, _fmt_at
 from promptregress.models import RunResult
@@ -71,14 +72,14 @@ class FlakyCase:
     case_id: str
     n_runs: int
     n_suite_runs: int
-    scores: tuple[float, ...]
+    scores: tuple[float | Decimal, ...]
     passed: tuple[bool, ...]
     flip_count: int | None
     flip_rate: float | None
     mean: float
     sd: float
-    minimum: float
-    maximum: float
+    minimum: float | Decimal
+    maximum: float | Decimal
     note: str | None
 
 
@@ -217,7 +218,7 @@ def _load_suite_runs(
 
 def _cases(loaded: Sequence[tuple[str, Path, RunResult]]) -> list[FlakyCase]:
     n_suite = len(loaded)
-    series: dict[str, list[tuple[bool, float]]] = {}
+    series: dict[str, list[tuple[bool, float | Decimal]]] = {}
     order: list[str] = []
     for _name, _path, result in loaded:
         # Last duplicate id in a run wins, matching RunResult.by_id.
@@ -239,13 +240,15 @@ def _cases(loaded: Sequence[tuple[str, Path, RunResult]]) -> list[FlakyCase]:
 
 def _one_case(
     case_id: str,
-    points: Sequence[tuple[bool, float]],
+    points: Sequence[tuple[bool, float | Decimal]],
     n_suite: int,
 ) -> FlakyCase:
     passed = tuple(item[0] for item in points)
     scores = tuple(item[1] for item in points)
+    if any(isinstance(score, Decimal) for score in scores):
+        scores = tuple(decimal_spelling(score) for score in scores)
     present = len(scores)
-    average = mean(scores)
+    average = float(sum(map(Fraction, scores), Fraction()) / present)
     if present == n_suite:
         flips = _flip_count(passed)
         rate: float | None = flips / (n_suite - 1)
@@ -276,7 +279,7 @@ def _flip_count(passed: Sequence[bool]) -> int:
     return sum(1 for left, right in zip(passed, passed[1:]) if left != right)
 
 
-def _population_sd(values: Sequence[float]) -> float:
+def _population_sd(values: Sequence[float | Decimal]) -> float:
     """Population standard deviation. Divide by N. One value is 0.
 
     Identical values are exactly 0, including when their sum does not fit in
@@ -288,7 +291,7 @@ def _population_sd(values: Sequence[float]) -> float:
         return 0.0
     if any(not math.isfinite(value) for value in values):
         raise ValueError("population standard deviation is not a finite number")
-    variance = pvariance(Fraction(value) for value in values)
+    variance = pvariance(score_fractions(values))
     if variance > sys.float_info.max:
         raise ValueError("population standard deviation is not a finite number")
     return sqrt_ratio(variance.numerator, variance.denominator)

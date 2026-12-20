@@ -14,11 +14,10 @@ drift is 1. The embedder is the same family used by failure clustering:
 import math
 from collections.abc import Sequence
 from dataclasses import replace
-from decimal import Context, Decimal, localcontext
 from itertools import chain
 from statistics import mean
 
-from promptregress._numeric import binary_units
+from promptregress._numeric import cosine_products, sqrt_ratio
 from promptregress.cluster import Embedder
 from promptregress.models import Comparison, DriftCase, DriftSummary
 
@@ -45,16 +44,11 @@ def cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:
         return 0.0
     # Each vector's common denominator cancels in the cosine. Integer products
     # preserve the dot product and squared norms across the full float range.
-    left_units, _ = binary_units(left)
-    right_units, _ = binary_units(right)
-    left_sq = sum(value * value for value in left_units)
-    right_sq = sum(value * value for value in right_units)
-    if not left_sq or not right_sq:
-        return 1.0 if left_sq == right_sq else 0.0
-    dot = sum(a * b for a, b in zip(left_units, right_units, strict=True))
-    with localcontext(Context(prec=40)):
-        cosine = Decimal(dot) / Decimal(left_sq * right_sq).sqrt()
-    return max(-1.0, min(1.0, float(cosine)))
+    dot, norms = cosine_products(left, right)
+    if not norms:
+        return 1.0 if not any(left) and not any(right) else 0.0
+    cosine = sqrt_ratio(dot * dot, norms)
+    return -cosine if dot < 0 else cosine
 
 
 def measure_drift(

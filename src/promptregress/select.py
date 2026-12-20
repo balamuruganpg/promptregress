@@ -71,6 +71,7 @@ from typing import Any
 
 import yaml
 
+from promptregress._numeric import score_fractions
 from promptregress.gate import _distinct_column_places, _fmt_at
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import (
@@ -393,8 +394,8 @@ def _suite_ids(suite: Suite) -> list[str]:
 
 @dataclass(frozen=True)
 class _Observation:
-    baseline_score: float
-    candidate_score: float
+    baseline_score: float | Decimal
+    candidate_score: float | Decimal
     flipped: bool
 
 
@@ -439,9 +440,9 @@ def _observation(index: int, row: PairedRow) -> _Observation:
     )
 
 
-def _finite(value: object, label: str) -> float:
+def _finite(value: object, label: str) -> float | Decimal:
     message = f"{label} must be a finite number"
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         raise ValueError(message)
     try:
         number = float(value)
@@ -471,14 +472,18 @@ def _priority_for(
         return item, None
     n_flips = sum(1 for row in rows if row.flipped)
     flip_rate = Fraction(n_flips, len(rows))
-    variance = pvariance(Fraction(row.candidate_score) for row in rows)
+    values = score_fractions(
+        [score for row in rows for score in (row.baseline_score, row.candidate_score)]
+    )
+    baseline_scores, candidate_scores = values[::2], values[1::2]
+    variance = pvariance(candidate_scores)
     variance_component = variance / Fraction(VARIANCE_SCALE)
     reported_variance = _priority_float(variance, case_id, "candidate_variance")
     reported_component = _priority_float(variance_component, case_id, "variance_component")
     drops = [
-        Fraction(row.baseline_score) - Fraction(row.candidate_score)
-        for row in rows
-        if row.candidate_score < row.baseline_score
+        base - cand
+        for base, cand in zip(baseline_scores, candidate_scores, strict=True)
+        if cand < base
     ]
     mean_drop = sum(drops, Fraction()) / len(drops) if drops else Fraction()
     reported_drop = _priority_float(mean_drop, case_id, "mean_drop")
