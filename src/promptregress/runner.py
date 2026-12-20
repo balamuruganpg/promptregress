@@ -172,7 +172,7 @@ def _evaluate_case(
     prompt_template: str,
     cache: ResponseCache | None,
     judge: Provider | None,
-    weights: Mapping[str, float] | None = None,
+    weights: Mapping[str, float | Decimal] | None = None,
     sample_index: int | None = None,
 ) -> CaseResult:
     prompt = format_prompt(prompt_template, case)
@@ -249,7 +249,7 @@ def _score_output(
     total_tokens: int,
     cached: bool,
     judge: Provider | None,
-    weights: Mapping[str, float] | None = None,
+    weights: Mapping[str, float | Decimal] | None = None,
 ) -> CaseResult:
     # A fresh context per case keeps judge notes from crossing cases or threads.
     context = ScoringContext(judge=judge)
@@ -280,6 +280,7 @@ def _score_output(
         _exact_score=scored._exact_score,
         _exact_scores=scored._exact_scores,
         _exact_judge_scores=tuple(context._exact_judge_scores),
+        _exact_sample_scores=(scored._exact_score,) if scored._exact_score is not None else (),
     )
 
 
@@ -348,7 +349,7 @@ def _aggregate_samples(samples: Sequence[CaseResult]) -> CaseResult:
         cached=all(sample.cached for sample in samples),
         sample_scores=scores,
         sample_outputs=[sample.output for sample in samples],
-        score_sd=_population_sd(scores),
+        score_sd=_population_sd(exact_scores),
         n_samples=count,
         judge_scores=judge_scores,
         _exact_score=exact_mean,

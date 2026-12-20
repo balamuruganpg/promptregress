@@ -53,7 +53,13 @@ from promptregress.gate import _fmt_precise
 from promptregress.loading import _dumps_with_decimals, strip_utf8_bom_text
 from promptregress.models import AssertionSpec, Case, JudgeAgreement, RunResult
 from promptregress.providers import Provider
-from promptregress.scorers import GRADED_MEAN_FLOOR, ScoringContext, score_case
+from promptregress.scorers import (
+    GRADED_MEAN_FLOOR,
+    ScoringContext,
+    _score_at_pass_floor,
+    _score_fraction,
+    score_case,
+)
 
 # A judge score at or above this is a pass for Fleiss' kappa. It is the same
 # cut the graded pass rule uses for a case mean. It is not a second threshold.
@@ -555,7 +561,7 @@ def fleiss_kappa(ratings: Sequence[Sequence[int]]) -> float | None:
     return (observed - chance) / (1.0 - chance)
 
 
-def mean_pairwise_absolute(panels: Sequence[Sequence[float]]) -> float:
+def mean_pairwise_absolute(panels: Sequence[Sequence[float | Fraction]]) -> float:
     """Mean, across panels, of the mean absolute pairwise difference.
 
     Panel ``i`` is one case. Within a panel every unordered pair contributes
@@ -591,13 +597,16 @@ def judge_agreement_for_run(result: RunResult, side: str) -> JudgeAgreement | No
     tuple in result order. Other panels are excluded and named in ``notes``.
     Pass/fail for Fleiss' kappa uses :data:`JUDGE_PASS_THRESHOLD`.
     """
-    groups: dict[tuple[str, ...], list[tuple[float, ...]]] = {}
+    groups: dict[tuple[str, ...], list[tuple[Fraction, ...]]] = {}
     order: list[tuple[str, ...]] = []
     for row in result.results:
         if len(row.judge_scores) < 2:
             continue
         labels = tuple(label for label, _score in row.judge_scores)
-        scores = tuple(score for _label, score in row.judge_scores)
+        if len(row._exact_judge_scores) == len(labels):
+            scores = tuple(_score_fraction(score) for score in row._exact_judge_scores)
+        else:
+            scores = tuple(_score_fraction(score) for _label, score in row.judge_scores)
         if labels not in groups:
             order.append(labels)
             groups[labels] = []
@@ -615,7 +624,9 @@ def judge_agreement_for_run(result: RunResult, side: str) -> JudgeAgreement | No
         tuple(1 if score >= JUDGE_PASS_THRESHOLD else 0 for score in panel) for panel in panels
     ]
     width = len(signature)
-    per_judge = tuple(mean(panel[index] for panel in panels) for index in range(width))
+    per_judge = tuple(
+        _score_at_pass_floor(mean(panel[index] for panel in panels)) for index in range(width)
+    )
     return JudgeAgreement(
         side=side,
         config_name=result.config_name,

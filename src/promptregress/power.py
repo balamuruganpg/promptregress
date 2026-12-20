@@ -30,8 +30,11 @@ import math
 import random
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
+from promptregress.irt import _component_number
 from promptregress.loading import _JSONFloat, loads_strict_json, strip_utf8_bom_text
 from promptregress.risk import _comparison_from_payload
 from promptregress.stats import cohens_dz
@@ -166,18 +169,17 @@ def simulate_power(
     return rejects / n_sim
 
 
-def achieved_power(diffs: Sequence[float], alpha: float = 0.05) -> float:
+def achieved_power(diffs: Sequence[float | Decimal | Fraction], alpha: float = 0.05) -> float:
     """Plug-in normal power of a two-sided paired test on the observed diffs.
 
     Uses :func:`promptregress.stats.cohens_dz` as the effect and ``len(diffs)``
     as ``n``. See the module docstring for the optimism of that plug-in.
     """
     alpha_value = _alpha(alpha)
-    values = [_finite(value) for value in diffs]
-    n = len(values)
+    effect = abs(cohens_dz(diffs))
+    n = len(diffs)
     if n < 2:
         return 0.0
-    effect = abs(cohens_dz(values))
     if not math.isfinite(effect):
         return 1.0
     return analytic_power(effect, n, alpha_value)
@@ -221,12 +223,12 @@ def power_grid(
     return [required_n(effect_dz, alpha, power, n_sim=n_sim, seed=seed) for power in powers]
 
 
-def load_report_diffs(path: str | Path) -> list[float]:
+def load_report_diffs(path: str | Path) -> list[float | Decimal]:
     """Read the per-case diffs :func:`load_report_effect` counts."""
     return load_report_effect(path)[0]
 
 
-def load_report_effect(path: str | Path) -> tuple[list[float], float]:
+def load_report_effect(path: str | Path) -> tuple[list[float | Decimal], float]:
     """Diffs and Cohen's dz for ``power --from-report``.
 
     A report with either run field must provide both ``baseline`` and
@@ -241,7 +243,7 @@ def load_report_effect(path: str | Path) -> tuple[list[float], float]:
     payload = _read_json_payload(target)
     if isinstance(payload, dict) and ("baseline" in payload or "candidate" in payload):
         comparison = _comparison_from_payload(target, payload)
-        diffs = [row.diff for row in comparison.per_case]
+        diffs: list[float | Decimal] = [row.diff for row in comparison.per_case]
         if not diffs:
             raise ValueError(f"{target}: comparison report has no per-case diffs")
         return diffs, comparison.cohens_dz
@@ -267,11 +269,11 @@ def _read_json_payload(target: Path) -> object:
     return payload
 
 
-def _shorthand_effect(target: Path, payload: object) -> tuple[list[float], float]:
+def _shorthand_effect(target: Path, payload: object) -> tuple[list[float | Decimal], float]:
     if not isinstance(payload, dict) or not isinstance(payload.get("per_case"), list):
         raise ValueError(f"{target}: expected a comparison report with per_case")
     rows = payload["per_case"]
-    diffs: list[float] = []
+    diffs: list[float | Decimal] = []
     seen_ids: set[str] = set()
     for index, row in enumerate(rows):
         if not isinstance(row, dict) or "diff" not in row:
@@ -290,7 +292,11 @@ def _shorthand_effect(target: Path, payload: object) -> tuple[list[float], float
             number = float(raw)
         except OverflowError as exc:
             raise ValueError(f"{target}: per_case[{index}].diff must be a finite number") from exc
-        diffs.append(_finite(number))
+        _finite(number)
+        exact = _component_number(raw)
+        if isinstance(exact, Decimal) and exact == exact.to_integral_value():
+            exact = int(exact)
+        diffs.append(exact)
     if not diffs:
         raise ValueError(f"{target}: comparison report has no per-case diffs")
     return diffs, cohens_dz(diffs)

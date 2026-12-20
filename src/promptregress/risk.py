@@ -222,9 +222,9 @@ def regression_label(baseline_score: float, candidate_score: float) -> int:
     The comparison report's tie band (``1e-12``) is not applied. A tiny
     drop is a regression here and may be a tie in ``compare``.
     """
-    baseline = _finite(baseline_score, "baseline score")
-    candidate = _finite(candidate_score, "candidate score")
-    return 1 if candidate < baseline else 0
+    _finite(baseline_score, "baseline score")
+    _finite(candidate_score, "candidate score")
+    return 1 if candidate_score < baseline_score else 0
 
 
 def labeled_cases(comparison: Comparison, *, comparison_index: int = 0) -> list[LabeledCase]:

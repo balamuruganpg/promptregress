@@ -300,10 +300,12 @@ def _bucket(token: str, dim: int) -> int:
 
 
 def _l2_normalize(vector: Sequence[float]) -> list[float]:
-    norm = math.sqrt(sum(value * value for value in vector))
-    if norm == 0.0:
+    scale = max((abs(value) for value in vector), default=0.0)
+    if scale == 0.0:
         return list(vector)
-    return [value / norm for value in vector]
+    scaled = [value / scale for value in vector]
+    norm = math.sqrt(sum(value * value for value in scaled))
+    return [value / norm for value in scaled]
 
 
 def _dot(left: Sequence[float], right: Sequence[float]) -> float:
@@ -311,11 +313,7 @@ def _dot(left: Sequence[float], right: Sequence[float]) -> float:
 
 
 def _cosine_distance(left: Sequence[float], right: Sequence[float]) -> float:
-    left_norm = math.sqrt(sum(value * value for value in left))
-    right_norm = math.sqrt(sum(value * value for value in right))
-    if left_norm == 0.0 or right_norm == 0.0:
-        return 1.0
-    cosine = _dot(left, right) / (left_norm * right_norm)
+    cosine = _dot(_l2_normalize(left), _l2_normalize(right))
     cosine = min(1.0, max(-1.0, cosine))
     return 1.0 - cosine
 

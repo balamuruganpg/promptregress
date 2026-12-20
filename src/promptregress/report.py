@@ -1363,6 +1363,13 @@ def _case_result_to_dict(result: CaseResult, *, exact_latency: bool) -> dict[str
         "score_sd": result.score_sd,
         "n_samples": result.n_samples,
     }
+    if result.n_samples > 1:
+        # Older reports may contain just one of the sample lists. Preserve
+        # the omission so the re-exported report still satisfies validation.
+        if not result.sample_outputs and result.sample_scores:
+            del payload["sample_outputs"]
+        if not result.sample_scores and result.sample_outputs:
+            del payload["sample_scores"]
     if result.judge_scores:
         labels, scores = zip(*result.judge_scores, strict=True)
         numbers = _component_numbers(scores, result._exact_judge_scores)

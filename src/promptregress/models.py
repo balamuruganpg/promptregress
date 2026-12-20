@@ -38,7 +38,7 @@ class AssertionSpec:
 
     kind: str
     value: Any = None
-    weight: float = 1.0
+    weight: float | Decimal = 1.0
     params: dict[str, Any] = field(default_factory=dict)
 
 
@@ -72,7 +72,7 @@ class ScoringConfig:
     on ``CaseResult.scores`` as the unweighted mean of that kind.
     """
 
-    weights: dict[str, float] = field(default_factory=dict)
+    weights: dict[str, float | Decimal] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

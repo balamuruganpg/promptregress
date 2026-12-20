@@ -634,7 +634,7 @@ def _case_result(item: object, label: str, index: int) -> CaseResult:
         n_samples=n_samples,
         judge_scores=judge_scores,
         _exact_sample_scores=tuple(_component_number(value) for value in item["sample_scores"])
-        if n_samples > 1 and sample_scores
+        if sample_scores
         else (),
         _exact_judge_scores=tuple(_component_number(entry[1]) for entry in item["judge_scores"])
         if judge_scores
@@ -840,13 +840,16 @@ def _report_score(value: object, label: str, *, floor: float = GRADED_MEAN_FLOOR
             raise ValueError(f"{label} must be a finite number")
         if rounded == floor and value < Decimal(str(floor)):
             return math.nextafter(rounded, -math.inf)
+        if value != rounded and value == value.to_integral_value():
+            return int(value)
         return rounded
     rounded = _require_finite(value, label)
     if isinstance(value, int):
         return value
-    if isinstance(value, _ReportFloat) and rounded == floor:
-        if decimal_from_json_number(value.source) < Decimal(str(floor)):
-            return math.nextafter(rounded, -math.inf)
+    if isinstance(value, _ReportFloat):
+        exact = _component_number(value)
+        if isinstance(exact, Decimal):
+            return _report_score(exact, label, floor=floor)
     return rounded
 
 
@@ -858,7 +861,16 @@ def _component_number(value: int | float | Decimal) -> float | Decimal:
         except InvalidOperation:
             # A finite rounded score can have an exponent below Decimal's range.
             return float(value)
-        return float(value) if exact == Decimal(str(value)) else exact
+        if exact != Decimal(str(value)):
+            return exact
+        # A full integer spelling (including a decimal point or e0) can
+        # coincide with the shortest scientific notation of a binary float
+        # even when its units digit was lost by that float.
+        exponent = exact.as_tuple().exponent
+        if isinstance(exponent, int) and exponent <= 0:
+            if exact == exact.to_integral_value() and exact != value:
+                return exact
+        return float(value)
     return value
 
 

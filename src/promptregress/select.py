@@ -449,7 +449,7 @@ def _finite(value: object, label: str) -> float:
         raise ValueError(message) from exc
     if not math.isfinite(number):
         raise ValueError(message)
-    return number
+    return value
 
 
 def _priority_for(

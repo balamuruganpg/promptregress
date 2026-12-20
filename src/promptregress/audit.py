@@ -1045,7 +1045,7 @@ def _audit(
         config_fits.append(
             ConfigFit(
                 config=run.config_name,
-                total_score=total,
+                total_score=float(total),
                 theta=ability.theta,
                 rank=ability.rank,
             )
@@ -1175,34 +1175,19 @@ def _size_message(n_configs: int, n_cases: int, n_ignored: int) -> str:
     return message
 
 
-def _config_total(run: RunResult) -> float:
-    """Sum of case scores using ``math.fsum`` with an exact fallback.
-
-    A partial sum can overflow even when the final sum fits. A total
-    outside the finite float range raises ``ValueError``.
-    """
-    scores = [result.score for result in run.results]
+def _config_total(run: RunResult) -> Fraction:
+    """Keep the exact case total for correlation, checking its report range."""
+    total = sum((Fraction(result.score) for result in run.results), Fraction())
     try:
-        total = math.fsum(scores)
+        rounded = float(total)
     except OverflowError:
-        total = _wide_sum(scores)
-    if not math.isfinite(total):
+        rounded = math.inf
+    if not math.isfinite(rounded):
         raise ValueError(f"config {run.config_name!r} total score is not a finite number")
     return total
 
 
-def _wide_sum(values: Sequence[float]) -> float:
-    """Accumulate exact binary fractions and round only the final total."""
-    # Large terms can cancel completely. Exact accumulation keeps even a
-    # residual that would underflow if scaled by the largest term.
-    total = sum(Fraction(float(value)) for value in values)
-    try:
-        return float(total)
-    except OverflowError:
-        return math.inf if total > 0 else -math.inf
-
-
-def _pearson(left: Sequence[float], right: Sequence[float]) -> float | None:
+def _pearson(left: Sequence[float], right: Sequence[Fraction]) -> float | None:
     """Pearson correlation with exact centering, including adjacent totals."""
     if len(left) != len(right) or len(left) < 2:
         return None

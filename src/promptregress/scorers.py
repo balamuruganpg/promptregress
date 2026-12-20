@@ -189,7 +189,7 @@ def score_case(
     output: str,
     context: ScoringContext | None = None,
     *,
-    weights: Mapping[str, float] | None = None,
+    weights: Mapping[str, float | Decimal] | None = None,
 ) -> ScoreOutcome:
     """Score ``output`` against every assertion on ``case``.
 
@@ -252,7 +252,7 @@ def score_case(
 def _score_assertions(
     case: Case,
     output: str,
-    weights: Mapping[str, float] | None = None,
+    weights: Mapping[str, float | Decimal] | None = None,
 ) -> tuple[dict[str, float], float, bool, Fraction | None, dict[str, Fraction]]:
     parts: list[tuple[str, _Score, Fraction]] = []
     buckets: dict[str, list[_Score]] = {}
@@ -311,18 +311,18 @@ def _score_at_pass_floor(value: _Score, *, floor: float = GRADED_MEAN_FLOOR) -> 
     return rounded
 
 
-def _scorer_weight(kind: str, weights: Mapping[str, float] | None) -> float:
+def _scorer_weight(kind: str, weights: Mapping[str, float | Decimal] | None) -> float | Decimal:
     """Weight for ``kind``. Missing maps and missing kinds use 1."""
     if not weights or kind not in weights:
         return 1.0
     raw = weights[kind]
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, Decimal)):
         raise ScoreError(f"Scorer weight for {kind!r} must be a non-negative finite number")
     try:
         weight = float(raw)
     except OverflowError as exc:
         raise ScoreError(f"Scorer weight for {kind!r} must be non-negative and finite") from exc
-    if not math.isfinite(weight) or weight < 0:
+    if not math.isfinite(weight) or raw < 0:
         raise ScoreError(f"Scorer weight for {kind!r} must be non-negative and finite")
     return raw
 
@@ -346,7 +346,9 @@ def _score_one(case: Case, output: str, assertion: AssertionSpec) -> _Score:
         raise ScoreError(f"Scorer {kind!r} returned a non-numeric score") from exc
     if not math.isfinite(value):
         raise ScoreError(f"Scorer {kind!r} returned a non-finite score")
-    if scorer in (llm_judge, numeric_tolerance) and isinstance(raw, (Decimal, Fraction)):
+    if scorer in (llm_judge, numeric_tolerance, levenshtein, trace_match) and isinstance(
+        raw, (Decimal, Fraction)
+    ):
         return raw
     return min(1.0, max(0.0, value))
 
@@ -582,31 +584,26 @@ def _schema_ok(instance: Any, schema: Any) -> bool:
     return True
 
 
-def _expected_number(value: Any) -> float:
-    if isinstance(value, bool) or value is None:
+def _expected_number(value: Any) -> Fraction:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal, str)):
         raise ScoreError("numeric_tolerance value must be a number")
-    if isinstance(value, (int, float)):
-        number = float(value)
-    elif isinstance(value, str):
-        try:
-            number = float(value)
-        except ValueError as exc:
-            raise ScoreError("numeric_tolerance value must be a number") from exc
-    else:
-        raise ScoreError("numeric_tolerance value must be a number")
-    if not math.isfinite(number):
+    try:
+        number = Decimal(value) if isinstance(value, str) else decimal_spelling(value)
+    except InvalidOperation as exc:
+        raise ScoreError("numeric_tolerance value must be a number") from exc
+    if not number.is_finite() or not math.isfinite(float(number)):
         raise ScoreError("numeric_tolerance value must be finite")
-    return number
+    return Fraction(number)
 
 
-def _tolerance(params: dict[str, Any]) -> float:
+def _tolerance(params: dict[str, Any]) -> Fraction:
     raw = params.get("tol", 0.0)
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, Decimal)):
         raise ScoreError("numeric_tolerance tol must be a number")
-    tol = float(raw)
-    if not math.isfinite(tol) or tol < 0:
+    tol = decimal_spelling(raw)
+    if not tol.is_finite() or not math.isfinite(float(tol)) or tol < 0:
         raise ScoreError("numeric_tolerance tol must be non-negative")
-    return tol
+    return Fraction(tol)
 
 
 @register_scorer("numeric_tolerance")
@@ -633,17 +630,16 @@ def numeric_tolerance(output: str, case: Case, assertion: AssertionSpec) -> floa
     if match is None:
         return 0.0
     try:
-        found = float(match.group(0))
-    except (ValueError, OverflowError):
+        found = Decimal(match.group(0))
+    except InvalidOperation:
         return 0.0
-    if not math.isfinite(found):
+    if not found.is_finite() or not math.isfinite(float(found)):
         return 0.0
-    delta = abs(Fraction(found) - Fraction(expected))
-    tolerance = Fraction(tol)
-    if delta <= tolerance:
+    delta = abs(Fraction(found) - expected)
+    if delta <= tol:
         return 1.0
-    window = tolerance or Fraction(1)
-    return max(Fraction(), 1 - (delta - tolerance) / window)
+    window = tol or Fraction(1)
+    return max(Fraction(), 1 - (delta - tol) / window)
 
 
 # Two-row dynamic programming past this many cells is refused. The score is
@@ -683,7 +679,7 @@ def _edit_distance(left: str, right: str) -> int:
 
 
 @register_scorer("levenshtein")
-def levenshtein(output: str, case: Case, assertion: AssertionSpec) -> float:
+def levenshtein(output: str, case: Case, assertion: AssertionSpec) -> float | Fraction:
     """Normalized similarity ``1 - edit_distance / max(len(left), len(right))``.
 
     Both strings are stripped. They are casefolded unless
@@ -705,7 +701,7 @@ def levenshtein(output: str, case: Case, assertion: AssertionSpec) -> float:
     denom = max(len(left), len(right))
     if denom == 0:
         return 1.0
-    return 1.0 - _edit_distance(left, right) / denom
+    return Fraction(denom - _edit_distance(left, right), denom)
 
 
 def _tfidf_settings(params: dict[str, Any]) -> tuple[str, int]:
@@ -1425,7 +1421,7 @@ def _trace_matched(expected: list[tuple[str, dict[str, str]]], actual: list[Any]
 
 
 @register_scorer("trace_match")
-def trace_match(output: str, case: Case, assertion: AssertionSpec) -> float:
+def trace_match(output: str, case: Case, assertion: AssertionSpec) -> float | Fraction:
     """Fraction of expected trace steps matched in order.
 
     The expected trace is ``assertion.value``: a list of step objects
@@ -1481,7 +1477,7 @@ def trace_match(output: str, case: Case, assertion: AssertionSpec) -> float:
     parsed = _trace_output(output)
     if parsed is None:
         return 0.0
-    return _trace_matched(expected, parsed) / len(expected)
+    return Fraction(_trace_matched(expected, parsed), len(expected))
 
 
 def load_scorer_plugins() -> None:

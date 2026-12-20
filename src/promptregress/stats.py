@@ -40,7 +40,7 @@ class StatsError(ValueError):
 
 
 def paired_bootstrap_ci(
-    diffs: Sequence[float],
+    diffs: Sequence[float | Decimal | Fraction],
     n_boot: int = 2000,
     seed: int = 13,
     alpha: float = 0.05,
@@ -65,7 +65,7 @@ def paired_bootstrap_ci(
     return (low, high)
 
 
-def wilcoxon_signed_rank(diffs: Sequence[float]) -> tuple[float, float]:
+def wilcoxon_signed_rank(diffs: Sequence[float | Decimal | Fraction]) -> tuple[float, float]:
     """Two-sided Wilcoxon signed-rank test on paired differences.
 
     Returns ``(W, p)``. ``W`` is the sum of the ranks of the positive
@@ -77,8 +77,8 @@ def wilcoxon_signed_rank(diffs: Sequence[float]) -> tuple[float, float]:
     approximation with continuity correction and the usual tie correction
     ``sum(t^3 - t) / 48``. All-zero input returns ``(0.0, 1.0)``.
     """
-    values = _finite_values(diffs, "diffs")
-    return _wilcoxon_nonzero([item for item in values if item != 0.0])
+    units, _ = binary_units(_finite_values(diffs, "diffs"))
+    return _wilcoxon_nonzero([item for item in units if item])
 
 
 def _wilcoxon_nonzero(nonzero: Sequence[float]) -> tuple[float, float]:
@@ -94,7 +94,7 @@ def _wilcoxon_nonzero(nonzero: Sequence[float]) -> tuple[float, float]:
     return (w_plus, p_value)
 
 
-def paired_ttest(diffs: Sequence[float]) -> tuple[float, float, float]:
+def paired_ttest(diffs: Sequence[float | Decimal | Fraction]) -> tuple[float, float, float]:
     """Two-sided paired t-test on ``diffs``.
 
     Returns ``(t, df, p)``. ``p`` is the two-sided tail of Student's t with
@@ -116,7 +116,7 @@ def _ttest_from_stat(n: int, t_stat: float) -> tuple[float, float, float]:
     return (t_stat, df, _student_t_two_sided_p(t_stat, df))
 
 
-def cohens_dz(diffs: Sequence[float]) -> float:
+def cohens_dz(diffs: Sequence[float | Decimal | Fraction]) -> float:
     """Cohen's ``d_z`` for paired diffs: mean divided by the sample standard deviation.
 
     ``n < 2`` returns ``0.0``. Zero variance with a zero mean returns ``0.0``;
@@ -740,10 +740,16 @@ def _betacf(a: float, b: float, x: float, max_iter: int = 200, epsilon: float = 
     return h
 
 
-def _finite_values(diffs: Sequence[float], label: str) -> list[float]:
-    values = [float(item) for item in diffs]
-    if any(math.isnan(item) or math.isinf(item) for item in values):
-        raise ValueError(f"{label} must be finite")
+def _finite_values(diffs: Sequence[float | Decimal | Fraction], label: str) -> list[Fraction]:
+    values: list[Fraction] = []
+    for item in diffs:
+        try:
+            rounded = float(item)
+        except OverflowError as exc:
+            raise ValueError(f"{label} must be finite") from exc
+        if not math.isfinite(rounded):
+            raise ValueError(f"{label} must be finite")
+        values.append(Fraction(item))
     return values
 
 

@@ -214,7 +214,8 @@ def test_run_reload_preserves_below_floor_sample_score(tmp_path: Path) -> None:
     assert not row.passed
     assert ElementTree.fromstring(render_junit_xml([run])).find(".//failure") is not None
     exported = _numbers(render_run_json(run))["results"][0]
-    assert exported["sample_scores"][0] == exported["score"] < Decimal("0.5")
+    assert exported["sample_scores"][0] == Decimal(token) < Decimal("0.5")
+    assert exported["score"] == Decimal("0.49999999999999994")
 
 
 @pytest.mark.parametrize("make_run", [_ensemble_run, _sampled_run])
@@ -232,7 +233,7 @@ def test_judge_means_preserve_below_floor_ordinary_float_scores(
 def test_sample_population_sd_uses_recorded_scores(first: str, second: str) -> None:
     run = _sampled_run(first, second)
     row = run.results[0]
-    expected = abs(row.sample_scores[0] - row.sample_scores[1]) / 2
+    expected = float(abs(Fraction(first) - Fraction(second)) / 2)
     assert row.score_sd == expected > 0
     assert json.loads(render_run_json(run))["stability"]["mean_within_case_sd"] == expected
 

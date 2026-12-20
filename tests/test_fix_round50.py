@@ -244,7 +244,8 @@ def test_multi_sample_ensemble_preserves_judge_mean_decision(second: str, passes
     agreement = judge_agreement_for_run(result, "candidate")
     assert agreement is not None
     assert agreement.fleiss_kappa == (1.0 if passes else -1.0)
-    assert agreement.mean_pairwise_abs == 0.5 - expected
+    mean_a = (Fraction("0.49999999999999999") + Fraction(second)) / 2
+    assert agreement.mean_pairwise_abs == float(abs(mean_a - Fraction(1, 2)))
 
 
 def test_printed_nonterminating_conformal_error_replays_threshold() -> None:

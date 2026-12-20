@@ -142,9 +142,9 @@ def sqrt_ratio(numerator: int, denominator: int) -> float:
 
 
 def binary_units(values: Sequence[float | Fraction]) -> tuple[list[int], int]:
-    """Express binary rationals as integer multiples of one common unit."""
+    """Express exact rationals as integer multiples of one common unit."""
     ratios = [value.as_integer_ratio() for value in values]
-    denominator = max((divisor for _, divisor in ratios), default=1)
+    denominator = math.lcm(*(divisor for _, divisor in ratios))
     return [numerator * (denominator // divisor) for numerator, divisor in ratios], denominator
 
 
@@ -197,7 +197,7 @@ def interpolated_percentile(
     return start + (end - start) * weight
 
 
-def population_sd(values: Sequence[float]) -> float:
+def population_sd(values: Sequence[float | Fraction]) -> float:
     """Population standard deviation. Divide by N. An empty input is ``0``."""
     count = len(values)
     if count == 0:

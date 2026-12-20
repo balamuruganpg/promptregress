@@ -385,7 +385,7 @@ def loads_strict_json(text: str, *, parse_float: Callable[[str], object] = float
 
 
 def _loads_suite_json(text: str, *, jsonl: bool = False) -> Any:
-    """Retain source numbers for JSON Schema without changing other scorer arguments."""
+    """Retain source numbers for weights, tolerances and JSON Schema."""
     sources: dict[int, tuple[float, str]] = {}
 
     def parse_float(token: str) -> float:
@@ -395,13 +395,19 @@ def _loads_suite_json(text: str, *, jsonl: bool = False) -> Any:
         return value
 
     data = loads_strict_json(text, parse_float=parse_float)
-    _restore_schema_numbers(data, sources, jsonl=jsonl)
+    _restore_suite_numbers(data, sources, jsonl=jsonl)
     return data
 
 
-def _restore_schema_numbers(
+def _restore_suite_numbers(
     data: Any, sources: dict[int, tuple[float, str]], *, jsonl: bool = False
 ) -> None:
+    if not jsonl and isinstance(data, dict):
+        scoring = data.get("scoring")
+        if isinstance(scoring, dict) and isinstance(scoring.get("weights"), dict):
+            weights = scoring["weights"]
+            for kind in weights:
+                weights[kind] = _restore_number(weights[kind], sources)
     cases = [data] if jsonl else data.get("cases") if isinstance(data, dict) else None
     if not isinstance(cases, list):
         return
@@ -410,8 +416,29 @@ def _restore_schema_numbers(
         if not isinstance(assertions, list):
             continue
         for assertion in assertions:
-            if isinstance(assertion, dict) and assertion.get("kind") == "json_schema":
+            if not isinstance(assertion, dict):
+                continue
+            if "weight" in assertion:
+                assertion["weight"] = _restore_number(assertion["weight"], sources)
+            if assertion.get("kind") == "json_schema":
                 _restore_schema_floats(assertion.get("value"), sources)
+            elif assertion.get("kind") == "numeric_tolerance":
+                if "value" in assertion:
+                    assertion["value"] = _restore_number(assertion["value"], sources)
+                params = assertion.get("params")
+                if isinstance(params, dict) and "tol" in params:
+                    params["tol"] = _restore_number(params["tol"], sources)
+
+
+def _restore_number(value: Any, sources: dict[int, tuple[float, str]]) -> Any:
+    if isinstance(value, float) and id(value) in sources:
+        try:
+            exact = decimal_from_json_number(sources[id(value)][1])
+        except InvalidOperation as exc:
+            raise ValueError("number is outside Decimal's exponent range") from exc
+        if exact != Decimal(str(value)):
+            return exact
+    return value
 
 
 def _restore_schema_floats(schema: Any, sources: dict[int, tuple[float, str]]) -> None:
@@ -430,17 +457,12 @@ def _restore_schema_floats(schema: Any, sources: dict[int, tuple[float, str]]) -
         for key, value in items:
             if isinstance(value, (dict, list)):
                 pending.append(value)
-            elif isinstance(value, float) and id(value) in sources:
-                try:
-                    exact = decimal_from_json_number(sources[id(value)][1])
-                except InvalidOperation as exc:
-                    raise ValueError("schema number is outside Decimal's exponent range") from exc
-                if exact != Decimal(str(value)):
-                    node[key] = exact
+            else:
+                node[key] = _restore_number(value, sources)
 
 
 class _SuiteYAMLLoader(_StrictLoader):
-    """Keep decimal scalar spellings for schema values written by synth."""
+    """Keep decimal scalar spellings for exact arithmetic fields."""
 
     def __init__(self, text: str) -> None:
         super().__init__(text)
@@ -462,7 +484,7 @@ def _loads_suite_yaml(text: str) -> Any:
     loader = _SuiteYAMLLoader(text)
     try:
         data = loader.get_single_data()
-        _restore_schema_numbers(data, loader.float_sources)
+        _restore_suite_numbers(data, loader.float_sources)
         return data
     finally:
         loader.dispose()
@@ -751,7 +773,7 @@ def _parse_scoring(raw: Any, cases: list[Case]) -> ScoringConfig:
     weights_raw = raw["weights"]
     if not isinstance(weights_raw, dict):
         raise SuiteError("scoring.weights must be an object mapping scorer names to numbers")
-    weights: dict[str, float] = {}
+    weights: dict[str, float | Decimal] = {}
     for key, value in weights_raw.items():
         if not isinstance(key, str) or not key.strip():
             raise SuiteError("scoring.weights keys must be non-empty scorer names")
@@ -903,8 +925,8 @@ def _parse_metadata(raw: Any, case_id: str) -> dict[str, Any]:
     return dict(raw)
 
 
-def _as_number(value: Any, label: str) -> int | float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+def _as_number(value: Any, label: str) -> int | float | Decimal:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         raise SuiteError(f"{label} must be a number")
     try:
         number = float(value)
@@ -912,4 +934,4 @@ def _as_number(value: Any, label: str) -> int | float:
         raise SuiteError(f"{label} must be finite") from exc
     if not math.isfinite(number):
         raise SuiteError(f"{label} must be finite")
-    return value if isinstance(value, int) else number
+    return value
