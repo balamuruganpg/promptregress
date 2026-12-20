@@ -41,6 +41,7 @@ from fractions import Fraction
 from typing import Any, Literal, cast, overload
 
 from promptregress._numeric import (
+    RadicalSum,
     cosine_products,
     decimal_from_json_number,
     decimal_spelling,
@@ -57,6 +58,7 @@ from promptregress.providers import (
 )
 
 _Score = float | Decimal | Fraction
+_ExactScore = Fraction | RadicalSum
 Scorer = Callable[[str, Case, AssertionSpec], _Score]
 
 SCORERS: dict[str, Scorer] = {}
@@ -134,7 +136,8 @@ class ScoreOutcome(tuple[dict[str, float], float, bool]):
     notes: tuple[str, ...]
     details: tuple[dict[str, Any], ...]
     _exact_score: Fraction | None
-    _exact_scores: dict[str, Fraction]
+    _score_expression: RadicalSum | None
+    _exact_scores: dict[str, _ExactScore]
 
     def __new__(
         cls,
@@ -143,13 +146,18 @@ class ScoreOutcome(tuple[dict[str, float], float, bool]):
         passed: bool,
         notes: tuple[str, ...] = (),
         details: tuple[dict[str, Any], ...] = (),
-        exact_score: Fraction | None = None,
-        exact_scores: dict[str, Fraction] | None = None,
+        exact_score: _ExactScore | None = None,
+        exact_scores: dict[str, _ExactScore] | None = None,
     ) -> "ScoreOutcome":
         outcome = tuple.__new__(cls, (scores, score, passed))
         outcome.notes = notes
         outcome.details = details
-        outcome._exact_score = exact_score
+        outcome._score_expression = exact_score if isinstance(exact_score, RadicalSum) else None
+        outcome._exact_score = (
+            _refine_sample_scores([exact_score])[0]
+            if isinstance(exact_score, RadicalSum)
+            else exact_score
+        )
         outcome._exact_scores = {} if exact_scores is None else exact_scores
         return outcome
 
@@ -247,7 +255,7 @@ def score_case(
     token = _SCORING_CONTEXT.set(ctx)
     try:
         exact_score = None
-        exact_scores: dict[str, Fraction] = {}
+        exact_scores: dict[str, _ExactScore] = {}
         if not case.assertions:
             scores: dict[str, float] = {}
             weighted = 0.0
@@ -273,7 +281,7 @@ def _score_assertions(
     case: Case,
     output: str,
     weights: Mapping[str, float | Decimal] | None = None,
-) -> tuple[dict[str, float], float, bool, Fraction | None, dict[str, Fraction]]:
+) -> tuple[dict[str, float], float, bool, _ExactScore | None, dict[str, _ExactScore]]:
     parts: list[tuple[str, _Score, Fraction]] = []
     buckets: dict[str, list[_Score]] = {}
     for assertion in case.assertions:
@@ -292,7 +300,9 @@ def _score_assertions(
         )
         for kind, value in means.items()
     }
-    exact_scores = {kind: value for kind, value in means.items() if isinstance(value, Fraction)}
+    exact_scores = {
+        kind: value for kind, value in means.items() if isinstance(value, (Fraction, RadicalSum))
+    }
     exact_score = None
     weight_sum = sum((weight for _, _, weight in parts), Fraction())
     if weight_sum <= 0:
@@ -313,7 +323,7 @@ def _score_fraction(value: _Score) -> Fraction:
     return Fraction(str(value)) if isinstance(value, float) else Fraction(value)
 
 
-def _mean_score(values: Sequence[_Score]) -> float | Fraction:
+def _mean_score(values: Sequence[_Score | RadicalSum]) -> float | _ExactScore:
     if (
         len(values) == 1
         and isinstance(values[0], float)
@@ -323,36 +333,50 @@ def _mean_score(values: Sequence[_Score]) -> float | Fraction:
     return _weighted_score([(value, Fraction(1, len(values))) for value in values])
 
 
-def _weighted_score(parts: Sequence[tuple[_Score, Fraction]]) -> Fraction:
+def _weighted_score(parts: Sequence[tuple[_Score | RadicalSum, Fraction]]) -> _ExactScore:
     rational = Fraction()
     radicals: list[tuple[Fraction, Fraction]] = []
     for value, weight in parts:
-        if isinstance(value, _IrrationalCosine):
-            if weight:
-                radicals.append((value.square, weight))
+        if not weight:
+            continue
+        if isinstance(value, RadicalSum):
+            rational += value.rational * weight
+            radicals.extend((square, factor * weight) for square, factor in value.roots)
+        elif isinstance(value, _IrrationalCosine):
+            radicals.append((value.square, weight))
         else:
             rational += _score_fraction(value) * weight
-    if not radicals:
-        return rational
-    # Keep rational bounds on each square root until both yield the same
-    # rounded score and pass decision. Positive irrational terms cannot
-    # sum to a rational boundary, so increasing precision resolves ties.
+    return RadicalSum(rational, tuple(radicals)) if radicals else rational
+
+
+def _refine_sample_scores(
+    values: Sequence[_ExactScore], *, floor: float = GRADED_MEAN_FLOOR
+) -> tuple[Fraction, ...]:
+    """Refine radical terms until each score and their mean round unambiguously."""
+    # Positive irrational terms cannot sum to a rational boundary. Keep the
+    # bounds through aggregation, where a different sample can introduce a
+    # new boundary even after each individual score has rounded correctly.
     bits = 128
     while True:
-        scale = 1 << bits
-        lower = rational
-        upper = rational
-        for square, weight in radicals:
-            root = math.isqrt((square.numerator << (2 * bits)) // square.denominator)
-            lower += weight * Fraction(root, scale)
-            upper += weight * Fraction(root + 1, scale)
-        if _score_at_pass_floor(lower) == _score_at_pass_floor(upper):
-            return (lower + upper) / 2
+        bounds = [
+            value.bounds(bits) if isinstance(value, RadicalSum) else (value, value)
+            for value in values
+        ]
+        lower, upper = zip(*bounds, strict=True)
+        if all(
+            _score_at_pass_floor(lo, floor=floor) == _score_at_pass_floor(hi, floor=floor)
+            for lo, hi in bounds
+        ) and _score_at_pass_floor(sum(lower, Fraction()) / len(values), floor=floor) == (
+            _score_at_pass_floor(sum(upper, Fraction()) / len(values), floor=floor)
+        ):
+            return tuple((lo + hi) / 2 for lo, hi in bounds)
         bits *= 2
 
 
-def _score_at_pass_floor(value: _Score, *, floor: float = GRADED_MEAN_FLOOR) -> float:
+def _score_at_pass_floor(value: _Score | RadicalSum, *, floor: float = GRADED_MEAN_FLOOR) -> float:
     """Round for float consumers while keeping a below-floor score below it."""
+    if isinstance(value, RadicalSum):
+        value = _refine_sample_scores([value], floor=floor)[0]
     rounded = float(value)
     if rounded == floor and _score_fraction(value) < Fraction(str(floor)):
         return math.nextafter(rounded, 0.0)
@@ -1133,6 +1157,8 @@ def _llm_judge_ensemble(output: str, case: Case, assertion: AssertionSpec) -> fl
         if error is not None:
             _record_judge_failure(case, error, raw, label=spec.label)
     mean = _mean_score(scores)
+    # Judge scores are rational because they come from parsed numeric text.
+    assert not isinstance(mean, RadicalSum)
     _record_ensemble(case, rows, scores, _score_at_pass_floor(mean))
     return mean
 

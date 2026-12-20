@@ -473,10 +473,7 @@ def _priority_for(
     n_flips = sum(1 for row in rows if row.flipped)
     flip_rate = Fraction(n_flips, len(rows))
     pairs = [score_fractions((row.baseline_score, row.candidate_score)) for row in rows]
-    values = score_fractions(
-        [score for row in rows for score in (row.baseline_score, row.candidate_score)]
-    )
-    candidate_scores = values[1::2]
+    candidate_scores = score_fractions([row.candidate_score for row in rows])
     variance = pvariance(candidate_scores)
     variance_component = variance / Fraction(VARIANCE_SCALE)
     reported_variance = _priority_float(variance, case_id, "candidate_variance")

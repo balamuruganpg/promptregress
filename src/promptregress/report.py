@@ -19,7 +19,7 @@ from promptregress._numeric import (
     population_sd,
     terminating_decimal,
 )
-from promptregress.calibration import JUDGE_AGREEMENT_DEFINITION
+from promptregress.calibration import JUDGE_AGREEMENT_DEFINITION, mean_pairwise_absolute
 from promptregress.cluster import FailureCluster
 from promptregress.drift import DRIFT_DEFINITION
 from promptregress.gate import (
@@ -1390,23 +1390,35 @@ def _preserve_component_sd(
     current = population_sd(shown)
     if current == target:
         return
-    low = min(repeating, key=repeating.__getitem__)
-    high = max(repeating, key=repeating.__getitem__)
-    gap = shown[high] - shown[low]
-    if gap:
-        # Transfer grid units between the smallest and largest repeating
-        # components. Their sum (and thus the corrected mean) is unchanged.
+
+    def transfer(low: int, high: int) -> bool:
+        gap = shown[high] - shown[low]
+        if not gap:
+            return False
+        # Transfer grid units between two distinct components. Their sum
+        # (and thus the corrected mean) is unchanged.
         difference = abs(pvariance(shown) - pvariance(exact))
         units = math.ceil(difference * len(shown) * scale / gap) + 1
         delta = Fraction(units, scale)
         if current > target:
             delta = -delta
-        shown[low] -= delta
-        shown[high] += delta
-        if population_sd(shown) == target:
-            numbers[low] = terminating_decimal(shown[low])
-            numbers[high] = terminating_decimal(shown[high])
-            return
+        trial = shown.copy()
+        trial[low] -= delta
+        trial[high] += delta
+        if population_sd(trial) != target or any(
+            _score_at_pass_floor(trial[index]) != _score_at_pass_floor(exact[index])
+            or (0 <= exact[index] <= 1 and not 0 <= trial[index] <= 1)
+            for index in (low, high)
+        ):
+            return False
+        numbers[low] = terminating_decimal(trial[low])
+        numbers[high] = terminating_decimal(trial[high])
+        return True
+
+    if transfer(
+        min(repeating, key=repeating.__getitem__), max(repeating, key=repeating.__getitem__)
+    ):
+        return
     # A single repeating component can also straddle a variance boundary.
     # Try directed rounding if it preserves the already published mean.
     mean = sum(exact, Fraction()) / len(exact)
@@ -1422,6 +1434,58 @@ def _preserve_component_sd(
                 numbers[index] = terminating_decimal(trial[index])
             return
 
+    # If the only repeating component is the exact mean, every finite decimal
+    # spelling increases the variance. Move the extrema by grid units while
+    # retaining their individual float projections and the published mean.
+    transfer(
+        min(range(len(shown)), key=shown.__getitem__), max(range(len(shown)), key=shown.__getitem__)
+    )
+
+
+def _preserve_panel_disagreement(
+    exact: list[list[Fraction]], numbers: list[list[float | Decimal]], scale: int
+) -> None:
+    """Round across all judge scores when the absolute-gap total needs correction."""
+    shown = [list(map(_score_fraction, panel)) for panel in numbers]
+    if shown == exact:
+        return
+    target = mean_pairwise_absolute(exact)
+    current = mean_pairwise_absolute(shown)
+    if current == target:
+        return
+
+    def projections(panels: list[list[Fraction]]) -> tuple[float, ...]:
+        components = tuple(_score_at_pass_floor(value) for panel in panels for value in panel)
+        means = tuple(
+            _score_at_pass_floor(sum(group, Fraction()) / len(group))
+            for group in (*panels, *zip(*panels, strict=True))
+        )
+        return components + means
+
+    trial = [panel.copy() for panel in shown]
+    for panel, rounded in zip(exact, trial, strict=True):
+        for column, value in enumerate(panel):
+            # Each score contributes positively to gaps with lower scores
+            # and negatively to gaps with higher scores. Direct rounding
+            # according to that balance, which can vary from case to case.
+            rank = sum((value > other) - (value < other) for other in panel)
+            if not rank or (value * scale).denominator == 1:
+                continue
+            try:
+                terminating_decimal(value)
+            except ValueError:
+                pass
+            else:
+                continue
+            rounding = math.floor if (rank > 0) == (current > target) else math.ceil
+            rounded[column] = Fraction(rounding(value * scale), scale)
+
+    if mean_pairwise_absolute(trial) == target and projections(trial) == projections(exact):
+        for i, (before, after) in enumerate(zip(shown, trial, strict=True)):
+            for j, (old, new) in enumerate(zip(before, after, strict=True)):
+                if old != new:
+                    numbers[i][j] = terminating_decimal(new)
+
 
 def _preserve_panel_means(
     results: Sequence[CaseResult], rows: Sequence[dict[str, Any]], scale: int
@@ -1433,6 +1497,12 @@ def _preserve_panel_means(
         if len(labels) >= 2:
             groups.setdefault(labels, []).append(index)
     for labels, indices in groups.items():
+        exact_panels = [
+            list(map(_score_fraction, results[index]._exact_judge_scores))
+            if len(results[index]._exact_judge_scores) == len(labels)
+            else [_score_fraction(value) for _, value in results[index].judge_scores]
+            for index in indices
+        ]
         for column in range(len(labels)):
             values = [results[index].judge_scores[column][1] for index in indices]
             exact = [
@@ -1444,6 +1514,13 @@ def _preserve_panel_means(
             published = [rows[index]["judge_scores"][column][1] for index in indices]
             numbers = _component_numbers(values, exact, scale=scale, published=published)
             for index, number in zip(indices, numbers, strict=True):
+                rows[index]["judge_scores"][column][1] = number
+        published_panels = [
+            [entry[1] for entry in rows[index]["judge_scores"]] for index in indices
+        ]
+        _preserve_panel_disagreement(exact_panels, published_panels, scale)
+        for index, panel in zip(indices, published_panels, strict=True):
+            for column, number in enumerate(panel):
                 rows[index]["judge_scores"][column][1] = number
 
 

@@ -43,6 +43,7 @@ puts only one class on either side raises :class:`RiskRefusal` (a
 
 import json
 import math
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Context, Decimal
@@ -625,6 +626,10 @@ def write_risk_json(payload: Mapping[str, object], path: str | Path) -> None:
 
 
 def _mean_number(center: float | Fraction) -> float | Decimal:
+    # The shortest decimal spelling of a subnormal may differ from its
+    # binary value by a substantial part of a feature's scale.
+    if isinstance(center, float) and 0 < abs(center) < sys.float_info.min:
+        return Decimal.from_float(center)
     return mean_latency_number(center)
 
 

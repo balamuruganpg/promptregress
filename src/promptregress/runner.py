@@ -30,6 +30,7 @@ from promptregress.scorers import (
     GRADED_MEAN_FLOOR,
     ScoringContext,
     _mean_score,
+    _refine_sample_scores,
     _score_at_pass_floor,
     _score_fraction,
     ensemble_judge_scores,
@@ -278,6 +279,7 @@ def _score_output(
         source_line=case.source_line,
         input_length=len(case.input),
         _exact_score=scored._exact_score,
+        _score_expression=scored._score_expression,
         _exact_scores=scored._exact_scores,
         _exact_judge_scores=tuple(context._exact_judge_scores),
         _exact_sample_scores=(scored._exact_score,) if scored._exact_score is not None else (),
@@ -322,9 +324,17 @@ def _aggregate_samples(samples: Sequence[CaseResult]) -> CaseResult:
     """
     count = len(samples)
     scores = [float(sample.score) for sample in samples]
-    exact_scores = tuple(
-        sample._exact_score if sample._exact_score is not None else _score_fraction(sample.score)
-        for sample in samples
+    exact_scores = _refine_sample_scores(
+        [
+            sample._score_expression
+            if sample._score_expression is not None
+            else (
+                sample._exact_score
+                if sample._exact_score is not None
+                else _score_fraction(sample.score)
+            )
+            for sample in samples
+        ]
     )
     exact_mean = sum(exact_scores, Fraction()) / count
     mean = _score_at_pass_floor(exact_mean)

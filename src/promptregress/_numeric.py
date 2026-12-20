@@ -2,10 +2,29 @@
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 from decimal import ROUND_DOWN, Context, Decimal, Inexact
 from fractions import Fraction
 
 _MEAN_LATENCY_PLACES = 1100
+
+
+@dataclass(frozen=True)
+class RadicalSum:
+    """A rational plus positively weighted irrational square roots."""
+
+    rational: Fraction
+    roots: tuple[tuple[Fraction, Fraction], ...]
+
+    def bounds(self, bits: int) -> tuple[Fraction, Fraction]:
+        scale = 1 << bits
+        lower = self.rational
+        upper = self.rational
+        for square, weight in self.roots:
+            root = math.isqrt((square.numerator << (2 * bits)) // square.denominator)
+            lower += weight * Fraction(root, scale)
+            upper += weight * Fraction(root + 1, scale)
+        return lower, upper
 
 
 def decimal_from_json_number(token: str) -> Decimal:

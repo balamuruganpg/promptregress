@@ -326,15 +326,21 @@ def _unit_direction(vector: Sequence[float | Fraction]) -> list[Fraction]:
 
 
 def _cosine_distance(left: Sequence[float | Fraction], right: Sequence[float | Fraction]) -> float:
+    return float(_precise_cosine_distance(left, right))
+
+
+def _precise_cosine_distance(
+    left: Sequence[float | Fraction], right: Sequence[float | Fraction]
+) -> Decimal:
     dot, norms = cosine_products(left, right)
     if not norms:
-        return 1.0
+        return Decimal(1)
     with localcontext(Context(prec=40)):
         norm = Decimal(norms).sqrt()
         if dot > 0:
             # Rationalize 1 - cos to avoid cancellation for nearby directions.
-            return float(Decimal(norms - dot * dot) / (norm * (norm + dot)))
-        return float(1 - Decimal(dot) / norm)
+            return Decimal(norms - dot * dot) / (norm * (norm + dot))
+        return 1 - Decimal(dot) / norm
 
 
 def _check_seed(seed: int) -> None:
@@ -353,21 +359,23 @@ def _init_centroids(
     chosen = {first}
     while len(centroids) < k:
         distances = [
-            min(_cosine_distance(point, centroid) for centroid in centroids) for point in points
+            min(_precise_cosine_distance(point, centroid) for centroid in centroids)
+            for point in points
         ]
-        weights = [distance * distance for distance in distances]
-        total = sum(weights)
-        if total <= 0.0:
-            index = next(i for i in range(n) if i not in chosen)
-        else:
-            pick = rng.random() * total
-            running = 0.0
-            index = n - 1
-            for candidate, weight in enumerate(weights):
-                running += weight
-                if running >= pick:
-                    index = candidate
-                    break
+        with localcontext(Context(prec=40)):
+            weights = [distance * distance for distance in distances]
+            total = sum(weights, Decimal(0))
+            if total <= 0:
+                index = next(i for i in range(n) if i not in chosen)
+            else:
+                pick = Decimal.from_float(rng.random()) * total
+                running = Decimal(0)
+                index = n - 1
+                for candidate, weight in enumerate(weights):
+                    running += weight
+                    if running > pick:
+                        index = candidate
+                        break
         centroids.append(list(points[index]))
         chosen.add(index)
     return centroids
@@ -379,9 +387,9 @@ def _assign(
     labels: list[int] = []
     for point in points:
         best_index = 0
-        best_distance = _cosine_distance(point, centroids[0])
+        best_distance = _precise_cosine_distance(point, centroids[0])
         for index in range(1, len(centroids)):
-            distance = _cosine_distance(point, centroids[index])
+            distance = _precise_cosine_distance(point, centroids[index])
             if distance < best_distance:
                 best_distance = distance
                 best_index = index
@@ -420,10 +428,10 @@ def _reseed_empty(
 ) -> list[list[Fraction]]:
     """Point the empty centroids at the rows farthest from their own centroid."""
     distances = [
-        _cosine_distance(point, centroids[label])
+        _precise_cosine_distance(point, centroids[label])
         for point, label in zip(points, labels, strict=True)
     ]
-    order = sorted(range(len(points)), key=lambda index: (-distances[index], index))
+    order = sorted(range(len(points)), key=lambda index: (distances[index].copy_negate(), index))
     used: set[int] = set()
     updated = [list(centroid) for centroid in centroids]
     for cluster_index, count in enumerate(counts):

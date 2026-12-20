@@ -9,6 +9,7 @@ from statistics import mean
 from typing import Any, Literal
 
 from promptregress._numeric import (
+    RadicalSum,
     decimal_spelling,
     exact_decimal_number,
     fraction_to_float,
@@ -152,13 +153,16 @@ class CaseResult:
     source_line: int | None = None
     input_length: int | None = None
     _exact_score: Fraction | None = field(default=None, repr=False, compare=False)
-    _exact_scores: dict[str, Fraction] = field(default_factory=dict, repr=False, compare=False)
+    _exact_scores: dict[str, Fraction | RadicalSum] = field(
+        default_factory=dict, repr=False, compare=False
+    )
     _exact_judge_scores: tuple[float | Decimal | Fraction, ...] = field(
         default=(), repr=False, compare=False
     )
     _exact_sample_scores: tuple[float | Decimal | Fraction, ...] = field(
         default=(), repr=False, compare=False
     )
+    _score_expression: RadicalSum | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
