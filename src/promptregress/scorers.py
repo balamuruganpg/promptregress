@@ -77,6 +77,20 @@ class ScoreError(ValueError):
     """An assertion or scorer result cannot be scored."""
 
 
+class _IrrationalCosine(float):
+    """A float-compatible cosine retaining its exact square for weighting."""
+
+    square: Fraction
+
+    def __new__(cls, square: Fraction) -> "_IrrationalCosine":
+        value = sqrt_ratio(square.numerator, square.denominator)
+        if value == GRADED_MEAN_FLOOR and square < Fraction(1, 4):
+            value = math.nextafter(value, 0.0)
+        result = super().__new__(cls, value)
+        result.square = square
+        return result
+
+
 class _JudgeFailure(Exception):
     """Internal: ``llm_judge`` could not produce a score."""
 
@@ -284,11 +298,7 @@ def _score_assertions(
     if weight_sum <= 0:
         weighted = 0.0
     else:
-        numerator = sum(
-            (_score_fraction(value) * weight for _, value, weight in parts),
-            Fraction(),
-        )
-        exact_score = numerator / weight_sum
+        exact_score = _weighted_score([(value, weight / weight_sum) for _, value, weight in parts])
         weighted = _score_at_pass_floor(exact_score)
     exact_ok = all(value >= EXACT_PASS_FLOOR for kind, value, _ in parts if kind in EXACT_KINDS)
     graded_present = any(kind not in EXACT_KINDS for kind, _, _ in parts)
@@ -304,9 +314,41 @@ def _score_fraction(value: _Score) -> Fraction:
 
 
 def _mean_score(values: Sequence[_Score]) -> float | Fraction:
-    if len(values) == 1 and isinstance(values[0], float):
+    if (
+        len(values) == 1
+        and isinstance(values[0], float)
+        and not isinstance(values[0], _IrrationalCosine)
+    ):
         return values[0]
-    return sum((_score_fraction(value) for value in values), Fraction()) / len(values)
+    return _weighted_score([(value, Fraction(1, len(values))) for value in values])
+
+
+def _weighted_score(parts: Sequence[tuple[_Score, Fraction]]) -> Fraction:
+    rational = Fraction()
+    radicals: list[tuple[Fraction, Fraction]] = []
+    for value, weight in parts:
+        if isinstance(value, _IrrationalCosine):
+            if weight:
+                radicals.append((value.square, weight))
+        else:
+            rational += _score_fraction(value) * weight
+    if not radicals:
+        return rational
+    # Keep rational bounds on each square root until both yield the same
+    # rounded score and pass decision. Positive irrational terms cannot
+    # sum to a rational boundary, so increasing precision resolves ties.
+    bits = 128
+    while True:
+        scale = 1 << bits
+        lower = rational
+        upper = rational
+        for square, weight in radicals:
+            root = math.isqrt((square.numerator << (2 * bits)) // square.denominator)
+            lower += weight * Fraction(root, scale)
+            upper += weight * Fraction(root + 1, scale)
+        if _score_at_pass_floor(lower) == _score_at_pass_floor(upper):
+            return (lower + upper) / 2
+        bits *= 2
 
 
 def _score_at_pass_floor(value: _Score, *, floor: float = GRADED_MEAN_FLOOR) -> float:
@@ -358,7 +400,7 @@ def _score_one(case: Case, output: str, assertion: AssertionSpec) -> _Score:
         levenshtein,
         trace_match,
         tfidf_cosine,
-    ) and isinstance(raw, (Decimal, Fraction)):
+    ) and isinstance(raw, (Decimal, Fraction, _IrrationalCosine)):
         return raw
     return min(1.0, max(0.0, value))
 
@@ -809,15 +851,12 @@ def _cosine(
         [left.get(token, 0.0) for token in tokens],
         [right.get(token, 0.0) for token in tokens],
     )
-    if not norms:
+    if not norms or not dot:
         return 0.0
     root = math.isqrt(norms)
     if root * root == norms:
         return Fraction(dot, root)
-    score = sqrt_ratio(dot * dot, norms)
-    if score == GRADED_MEAN_FLOOR and 4 * dot * dot < norms:
-        return math.nextafter(score, 0.0)
-    return score
+    return _IrrationalCosine(Fraction(dot * dot, norms))
 
 
 @register_scorer("tfidf_cosine")

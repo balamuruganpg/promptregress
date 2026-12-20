@@ -45,14 +45,15 @@ import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from decimal import Decimal
+from decimal import Context, Decimal
 from fractions import Fraction
 from pathlib import Path
+from statistics import pvariance
 
 from promptregress._numeric import (
     decimal_spelling,
-    exact_decimal_number,
     fraction_to_float,
+    mean_latency_number,
     population_sd,
     score_fractions,
 )
@@ -168,7 +169,7 @@ class RiskModel:
     coefficients: tuple[float, ...]
     intercept: float
     means: tuple[float | Fraction, ...]
-    scales: tuple[float, ...]
+    scales: tuple[float | Fraction, ...]
     learning_rate: float
     iterations: int
     l2: float
@@ -542,7 +543,7 @@ def risk_to_dict(
         "feature_names": list(model.feature_names),
         "coefficients": list(model.coefficients),
         "means": [_mean_number(center) for center in model.means],
-        "scales": list(model.scales),
+        "scales": [_mean_number(scale) for scale in model.scales],
         "note": RISK_NOTE,
         "target": target,
         "ranking": None
@@ -624,12 +625,7 @@ def write_risk_json(payload: Mapping[str, object], path: str | Path) -> None:
 
 
 def _mean_number(center: float | Fraction) -> float | Decimal:
-    if isinstance(center, Fraction):
-        try:
-            return exact_decimal_number(center)
-        except ValueError:
-            return float(center)
-    return center
+    return mean_latency_number(center)
 
 
 def _case_risk_to_dict(item: CaseRisk, observed: Mapping[str, int] | None) -> dict[str, object]:
@@ -811,13 +807,13 @@ def _population_std(values: Sequence[float | Decimal]) -> float:
 
 def _fit_scale(
     rows: Sequence[Sequence[float | Decimal]],
-) -> tuple[tuple[float | Fraction, ...], tuple[float, ...]]:
+) -> tuple[tuple[float | Fraction, ...], tuple[float | Fraction, ...]]:
     n = len(rows)
     if n == 0:
         raise ValueError("standardization needs at least one row")
     width = len(rows[0])
     means: list[float | Fraction] = []
-    scales: list[float] = []
+    scales: list[float | Fraction] = []
     if any(len(row) != width for row in rows):
         raise ValueError("feature rows must have the same length")
     for column in range(width):
@@ -826,14 +822,34 @@ def _fit_scale(
         center = float(exact_center)
         std = _population_std(values)
         means.append(exact_center if exact_center != center else center)
-        scales.append(1.0 if std == 0.0 else std)
+        if std == 0.0 and any(value != values[0] for value in values):
+            # A positive variance can have an SD below the binary64 range.
+            # Retain a rational scale so centering and division still work.
+            variance = pvariance([Fraction(value) for value in values])
+            numerator = math.isqrt(variance.numerator)
+            denominator = math.isqrt(variance.denominator)
+            if numerator**2 == variance.numerator and denominator**2 == variance.denominator:
+                scales.append(Fraction(numerator, denominator))
+            else:
+                context = Context(prec=80)
+                scales.append(
+                    Fraction(
+                        context.sqrt(
+                            context.divide(
+                                Decimal(variance.numerator), Decimal(variance.denominator)
+                            )
+                        )
+                    )
+                )
+        else:
+            scales.append(1.0 if std == 0.0 else std)
     return tuple(means), tuple(scales)
 
 
 def _standardize(
     row: Sequence[float | Decimal],
     means: Sequence[float | Fraction],
-    scales: Sequence[float],
+    scales: Sequence[float | Fraction],
 ) -> list[float]:
     if not (len(row) == len(means) == len(scales)):
         raise ValueError("feature row length does not match the training standardization")
@@ -846,8 +862,10 @@ def _standardize(
     return standardized
 
 
-def _standardized_value(value: float | Decimal, center: float | Fraction, scale: float) -> float:
-    if not isinstance(value, float) or isinstance(center, Fraction):
+def _standardized_value(
+    value: float | Decimal, center: float | Fraction, scale: float | Fraction
+) -> float:
+    if not isinstance(value, float) or isinstance(center, Fraction) or isinstance(scale, Fraction):
         return fraction_to_float((Fraction(value) - Fraction(center)) / Fraction(scale))
     gap = value - center
     if math.isinf(gap):
@@ -896,7 +914,7 @@ def _logit(weights: Sequence[float], intercept: float, row: Sequence[float]) -> 
 def _predict_probability(
     row: Sequence[float | Decimal],
     means: Sequence[float | Fraction],
-    scales: Sequence[float],
+    scales: Sequence[float | Fraction],
     weights: Sequence[float],
     intercept: float,
 ) -> float:

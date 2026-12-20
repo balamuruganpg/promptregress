@@ -472,19 +472,16 @@ def _priority_for(
         return item, None
     n_flips = sum(1 for row in rows if row.flipped)
     flip_rate = Fraction(n_flips, len(rows))
+    pairs = [score_fractions((row.baseline_score, row.candidate_score)) for row in rows]
     values = score_fractions(
         [score for row in rows for score in (row.baseline_score, row.candidate_score)]
     )
-    baseline_scores, candidate_scores = values[::2], values[1::2]
+    candidate_scores = values[1::2]
     variance = pvariance(candidate_scores)
     variance_component = variance / Fraction(VARIANCE_SCALE)
     reported_variance = _priority_float(variance, case_id, "candidate_variance")
     reported_component = _priority_float(variance_component, case_id, "variance_component")
-    drops = [
-        base - cand
-        for base, cand in zip(baseline_scores, candidate_scores, strict=True)
-        if cand < base
-    ]
+    drops = [base - cand for base, cand in pairs if cand < base]
     mean_drop = sum(drops, Fraction()) / len(drops) if drops else Fraction()
     reported_drop = _priority_float(mean_drop, case_id, "mean_drop")
     priority = (flip_rate + variance_component + mean_drop) / 3

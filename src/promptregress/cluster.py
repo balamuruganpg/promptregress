@@ -20,7 +20,7 @@ from decimal import Context, Decimal, localcontext
 from fractions import Fraction
 from typing import Any, Protocol, cast, runtime_checkable
 
-from promptregress._numeric import cosine_products, fraction_to_float, score_fractions
+from promptregress._numeric import cosine_products, fraction_to_float, score_fractions, sqrt_ratio
 from promptregress.models import CaseResult, PairedRow
 from promptregress.scorers import _tfidf_vectors, _tokens
 
@@ -190,7 +190,7 @@ def kmeans(
     if dim < 1 or any(len(vector) != dim for vector in rows):
         raise ValueError("vectors must be non-empty and share a dimension")
     k_used = min(k, n)
-    points = [_l2_normalize(vector) for vector in rows]
+    points = [_unit_direction(vector) for vector in rows]
     rng = random.Random(seed)
     centroids = _init_centroids(points, k_used, rng)
     labels = [0] * n
@@ -310,7 +310,22 @@ def _l2_normalize(vector: Sequence[float]) -> list[float]:
     return [value / norm for value in scaled]
 
 
-def _cosine_distance(left: Sequence[float], right: Sequence[float]) -> float:
+def _unit_direction(vector: Sequence[float | Fraction]) -> list[Fraction]:
+    """Normalize with a shared factor so the original direction survives."""
+    values = [Fraction(value) for value in vector]
+    scale = max(map(abs, values), default=Fraction())
+    if not scale:
+        return values
+    # Power-of-two scaling keeps the components in common binary units.
+    exponent = scale.numerator.bit_length() - scale.denominator.bit_length()
+    scaled = [value / Fraction(2) ** exponent for value in values]
+    squared_norm = sum((value**2 for value in scaled), Fraction())
+    norm = sqrt_ratio(squared_norm.numerator, squared_norm.denominator)
+    inverse = Fraction(1 / norm)
+    return [value * inverse for value in scaled]
+
+
+def _cosine_distance(left: Sequence[float | Fraction], right: Sequence[float | Fraction]) -> float:
     dot, norms = cosine_products(left, right)
     if not norms:
         return 1.0
@@ -328,10 +343,10 @@ def _check_seed(seed: int) -> None:
 
 
 def _init_centroids(
-    points: Sequence[Sequence[float]],
+    points: Sequence[Sequence[Fraction]],
     k: int,
     rng: random.Random,
-) -> list[list[float]]:
+) -> list[list[Fraction]]:
     n = len(points)
     first = rng.randrange(n)
     centroids = [list(points[first])]
@@ -358,7 +373,9 @@ def _init_centroids(
     return centroids
 
 
-def _assign(points: Sequence[Sequence[float]], centroids: Sequence[Sequence[float]]) -> list[int]:
+def _assign(
+    points: Sequence[Sequence[Fraction]], centroids: Sequence[Sequence[Fraction]]
+) -> list[int]:
     labels: list[int] = []
     for point in points:
         best_index = 0
@@ -373,34 +390,34 @@ def _assign(points: Sequence[Sequence[float]], centroids: Sequence[Sequence[floa
 
 
 def _update_centroids(
-    points: Sequence[Sequence[float]],
+    points: Sequence[Sequence[Fraction]],
     labels: Sequence[int],
     k: int,
     dim: int,
-) -> tuple[list[list[float]], list[int]]:
-    sums = [[0.0] * dim for _ in range(k)]
+) -> tuple[list[list[Fraction]], list[int]]:
+    sums = [[Fraction()] * dim for _ in range(k)]
     counts = [0] * k
     for point, label in zip(points, labels, strict=True):
         counts[label] += 1
         bucket = sums[label]
         for index, value in enumerate(point):
             bucket[index] += value
-    centroids: list[list[float]] = []
+    centroids: list[list[Fraction]] = []
     for index in range(k):
         if counts[index] == 0:
-            centroids.append([0.0] * dim)
+            centroids.append([Fraction()] * dim)
             continue
-        mean = [value / counts[index] for value in sums[index]]
-        centroids.append(_l2_normalize(mean))
+        # Dividing by the count has no effect on the centroid direction.
+        centroids.append(_unit_direction(sums[index]))
     return centroids, counts
 
 
 def _reseed_empty(
-    points: Sequence[Sequence[float]],
+    points: Sequence[Sequence[Fraction]],
     labels: Sequence[int],
-    centroids: list[list[float]],
+    centroids: list[list[Fraction]],
     counts: Sequence[int],
-) -> list[list[float]]:
+) -> list[list[Fraction]]:
     """Point the empty centroids at the rows farthest from their own centroid."""
     distances = [
         _cosine_distance(point, centroids[label])

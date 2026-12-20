@@ -1182,7 +1182,7 @@ def _size_message(n_configs: int, n_cases: int, n_ignored: int) -> str:
 
 def _config_total(run: RunResult) -> Fraction:
     """Keep the exact case total for correlation, checking its report range."""
-    total = sum((Fraction(result.score) for result in run.results), Fraction())
+    total = run._exact_mean_score() * len(run.results)
     try:
         rounded = float(total)
     except OverflowError:

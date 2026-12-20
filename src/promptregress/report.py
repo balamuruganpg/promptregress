@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
+from statistics import pvariance
 from typing import Any
 
 from promptregress._numeric import (
@@ -15,6 +16,7 @@ from promptregress._numeric import (
     fraction_to_float,
     mean_latency_number,
     mean_latency_numbers,
+    population_sd,
     terminating_decimal,
 )
 from promptregress.calibration import JUDGE_AGREEMENT_DEFINITION
@@ -833,6 +835,11 @@ def run_to_dict(
     judge_scale = _component_scale(
         [score for item in result.results for score in item._exact_judge_scores]
     )
+    rows = [
+        _case_result_to_dict(item, exact_latency=exact_latency, judge_scale=judge_scale)
+        for item in result.results
+    ]
+    _preserve_panel_means(result.results, rows, judge_scale)
     payload: dict[str, Any] = {
         "suite_name": result.suite_name,
         "config_name": result.config_name,
@@ -850,10 +857,7 @@ def run_to_dict(
         "total_tokens": result.total_tokens,
         "n_cached": result.n_cached,
         "stability": _stability_to_dict(result),
-        "results": [
-            _case_result_to_dict(item, exact_latency=exact_latency, judge_scale=judge_scale)
-            for item in result.results
-        ],
+        "results": rows,
     }
     if result.cost is not None:
         payload["cost"] = _cost_to_dict(result.cost, exact_costs=exact_costs)
@@ -1335,6 +1339,8 @@ def _component_numbers(
     exact_scores: Sequence[float | Decimal | Fraction],
     *,
     scale: int | None = None,
+    published: Sequence[float | Decimal] | None = None,
+    preserve_sd: bool = False,
 ) -> list[float | Decimal]:
     """Publish the component digits used to calculate a mean and its pass bit."""
     if len(scores) != len(exact_scores):
@@ -1352,6 +1358,8 @@ def _component_numbers(
                 scale = _component_scale(exact_scores)
             repeating[index] = value
             numbers.append(terminating_decimal(Fraction(round(value * scale), scale)))
+    if published is not None:
+        numbers = list(published)
     if repeating and scale is not None:
         # Nearest rounding cancels complementary residuals on this grid.
         # When the exact mean lies at a float midpoint or the graded floor,
@@ -1364,7 +1372,79 @@ def _component_numbers(
             rounding = math.ceil if shown_score < exact_score else math.floor
             for index, value in repeating.items():
                 numbers[index] = terminating_decimal(Fraction(rounding(value * scale), scale))
+        if preserve_sd:
+            _preserve_component_sd(numbers, exact_scores, repeating, scale)
     return numbers
+
+
+def _preserve_component_sd(
+    numbers: list[float | Decimal],
+    exact_scores: Sequence[float | Decimal | Fraction],
+    repeating: dict[int, Fraction],
+    scale: int,
+) -> None:
+    """Correct a repeating component's SD midpoint on the shared grid."""
+    exact = list(map(_score_fraction, exact_scores))
+    shown = list(map(_score_fraction, numbers))
+    target = population_sd(exact)
+    current = population_sd(shown)
+    if current == target:
+        return
+    low = min(repeating, key=repeating.__getitem__)
+    high = max(repeating, key=repeating.__getitem__)
+    gap = shown[high] - shown[low]
+    if gap:
+        # Transfer grid units between the smallest and largest repeating
+        # components. Their sum (and thus the corrected mean) is unchanged.
+        difference = abs(pvariance(shown) - pvariance(exact))
+        units = math.ceil(difference * len(shown) * scale / gap) + 1
+        delta = Fraction(units, scale)
+        if current > target:
+            delta = -delta
+        shown[low] -= delta
+        shown[high] += delta
+        if population_sd(shown) == target:
+            numbers[low] = terminating_decimal(shown[low])
+            numbers[high] = terminating_decimal(shown[high])
+            return
+    # A single repeating component can also straddle a variance boundary.
+    # Try directed rounding if it preserves the already published mean.
+    mean = sum(exact, Fraction()) / len(exact)
+    for inward in (True, False):
+        trial = list(map(_score_fraction, numbers))
+        for index, value in repeating.items():
+            rounding = math.ceil if (value < mean) == inward else math.floor
+            trial[index] = Fraction(rounding(value * scale), scale)
+        if population_sd(trial) == target and _score_at_pass_floor(
+            sum(trial, Fraction()) / len(trial)
+        ) == _score_at_pass_floor(mean):
+            for index in repeating:
+                numbers[index] = terminating_decimal(trial[index])
+            return
+
+
+def _preserve_panel_means(
+    results: Sequence[CaseResult], rows: Sequence[dict[str, Any]], scale: int
+) -> None:
+    """Round judge columns together when their cross-case mean needs correction."""
+    groups: dict[tuple[str, ...], list[int]] = {}
+    for index, result in enumerate(results):
+        labels = tuple(label for label, _ in result.judge_scores)
+        if len(labels) >= 2:
+            groups.setdefault(labels, []).append(index)
+    for labels, indices in groups.items():
+        for column in range(len(labels)):
+            values = [results[index].judge_scores[column][1] for index in indices]
+            exact = [
+                results[index]._exact_judge_scores[column]
+                if len(results[index]._exact_judge_scores) == len(labels)
+                else value
+                for index, value in zip(indices, values, strict=True)
+            ]
+            published = [rows[index]["judge_scores"][column][1] for index in indices]
+            numbers = _component_numbers(values, exact, scale=scale, published=published)
+            for index, number in zip(indices, numbers, strict=True):
+                rows[index]["judge_scores"][column][1] = number
 
 
 def _case_result_to_dict(
@@ -1383,7 +1463,9 @@ def _case_result_to_dict(
         "cached": result.cached,
         "error": result.error,
         "tags": list(result.tags),
-        "sample_scores": _component_numbers(result.sample_scores, result._exact_sample_scores),
+        "sample_scores": _component_numbers(
+            result.sample_scores, result._exact_sample_scores, preserve_sd=True
+        ),
         "sample_outputs": list(result.sample_outputs),
         "score_sd": result.score_sd,
         "n_samples": result.n_samples,
