@@ -20,7 +20,13 @@ from decimal import Context, Decimal, localcontext
 from fractions import Fraction
 from typing import Any, Protocol, cast, runtime_checkable
 
-from promptregress._numeric import cosine_products, fraction_to_float, score_fractions, sqrt_ratio
+from promptregress._numeric import (
+    binary_units,
+    cosine_products,
+    fraction_to_float,
+    score_fractions,
+    sqrt_ratio,
+)
 from promptregress.models import CaseResult, PairedRow
 from promptregress.scorers import _tfidf_vectors, _tokens
 
@@ -312,13 +318,16 @@ def _l2_normalize(vector: Sequence[float]) -> list[float]:
 
 def _unit_direction(vector: Sequence[float | Fraction]) -> list[Fraction]:
     """Normalize with a shared factor so the original direction survives."""
-    values = [Fraction(value) for value in vector]
-    scale = max(map(abs, values), default=Fraction())
-    if not scale:
-        return values
-    # Power-of-two scaling keeps the components in common binary units.
-    exponent = scale.numerator.bit_length() - scale.denominator.bit_length()
-    scaled = [value / Fraction(2) ** exponent for value in values]
+    units, _ = binary_units(vector)
+    divisor = math.gcd(*units)
+    if not divisor:
+        return [Fraction()] * len(units)
+    # Proportional vectors share the same primitive integer direction, so
+    # their rounded normalization factors also agree. Power-of-two scaling
+    # retains common binary units when the normalized vectors are summed.
+    direction = [unit // divisor for unit in units]
+    exponent = max(map(abs, direction)).bit_length() - 1
+    scaled = [Fraction(unit, 1 << exponent) for unit in direction]
     squared_norm = sum((value**2 for value in scaled), Fraction())
     norm = sqrt_ratio(squared_norm.numerator, squared_norm.denominator)
     inverse = Fraction(1 / norm)

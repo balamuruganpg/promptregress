@@ -1390,6 +1390,7 @@ def _preserve_component_sd(
     current = population_sd(shown)
     if current == target:
         return
+    difference = abs(pvariance(shown) - pvariance(exact))
 
     def transfer(low: int, high: int) -> bool:
         gap = shown[high] - shown[low]
@@ -1397,7 +1398,6 @@ def _preserve_component_sd(
             return False
         # Transfer grid units between two distinct components. Their sum
         # (and thus the corrected mean) is unchanged.
-        difference = abs(pvariance(shown) - pvariance(exact))
         units = math.ceil(difference * len(shown) * scale / gap) + 1
         delta = Fraction(units, scale)
         if current > target:
@@ -1405,10 +1405,13 @@ def _preserve_component_sd(
         trial = shown.copy()
         trial[low] -= delta
         trial[high] += delta
-        if population_sd(trial) != target or any(
-            _score_at_pass_floor(trial[index]) != _score_at_pass_floor(exact[index])
-            or (0 <= exact[index] <= 1 and not 0 <= trial[index] <= 1)
-            for index in (low, high)
+        if (
+            any(
+                _score_at_pass_floor(trial[index]) != _score_at_pass_floor(exact[index])
+                or (0 <= exact[index] <= 1 and not 0 <= trial[index] <= 1)
+                for index in (low, high)
+            )
+            or population_sd(trial) != target
         ):
             return False
         numbers[low] = terminating_decimal(trial[low])
@@ -1435,24 +1438,79 @@ def _preserve_component_sd(
             return
 
     # If the only repeating component is the exact mean, every finite decimal
-    # spelling increases the variance. Move the extrema by grid units while
-    # retaining their individual float projections and the published mean.
-    transfer(
-        min(range(len(shown)), key=shown.__getitem__), max(range(len(shown)), key=shown.__getitem__)
-    )
+    # spelling increases the variance. Try transfers between distinct scores,
+    # starting with the extrema. An extremum at a float midpoint may only
+    # move in one direction, so other pairs can be necessary.
+    ordered = sorted(range(len(shown)), key=shown.__getitem__)
+    for low in ordered:
+        for high in reversed(ordered):
+            if shown[high] <= shown[low]:
+                break
+            if transfer(low, high):
+                return
+
+
+def _round_panel_matrix(exact: list[list[Fraction]], scale: int) -> list[list[Fraction]]:
+    """Round each component and both sets of marginal sums to the decimal grid."""
+    units = [[value * scale for value in panel] for panel in exact]
+    residuals = [[value % 1 for value in panel] for panel in units]
+    # Add a dummy column and row so every residual row and column sums to an
+    # integer. Their eventual rounding lets noninteger marginal sums round
+    # to either adjacent grid value.
+    for panel in residuals:
+        panel.append(-sum(panel, Fraction()) % 1)
+    residuals.append([-sum(col, Fraction()) % 1 for col in zip(*residuals, strict=True)])
+    height, width = len(residuals), len(residuals[0])
+    neighbors: list[set[int]] = [set() for _ in range(height + width)]
+    for i, panel in enumerate(residuals):
+        for j, value in enumerate(panel):
+            if value:
+                neighbors[i].add(height + j)
+                neighbors[height + j].add(i)
+    # Noninteger cells form edges between their row and column. Each vertex
+    # with an edge has degree at least two because its sum is an integer.
+    # Round along alternating cycles, preserving every sum until all edges
+    # have reached zero or one.
+    for start in range(height):
+        while neighbors[start]:
+            path = [start]
+            visited = {start: 0}
+            while True:
+                previous = path[-2] if len(path) > 1 else -1
+                vertex = min(neighbors[path[-1]] - {previous})
+                if vertex in visited:
+                    cycle = path[visited[vertex] :] + [vertex]
+                    break
+                visited[vertex] = len(path)
+                path.append(vertex)
+            edges = [
+                (min(a, b), max(a, b) - height) for a, b in zip(cycle[:-1], cycle[1:], strict=True)
+            ]
+            increase, decrease = edges[::2], edges[1::2]
+            step = min(
+                min(1 - residuals[i][j] for i, j in increase),
+                min(residuals[i][j] for i, j in decrease),
+            )
+            for delta, cells in ((step, increase), (-step, decrease)):
+                for i, j in cells:
+                    residuals[i][j] += delta
+                    if residuals[i][j] in (0, 1):
+                        neighbors[i].remove(height + j)
+                        neighbors[height + j].remove(i)
+    return [
+        [(math.floor(value) + residuals[i][j]) / scale for j, value in enumerate(panel)]
+        for i, panel in enumerate(units)
+    ]
 
 
 def _preserve_panel_disagreement(
     exact: list[list[Fraction]], numbers: list[list[float | Decimal]], scale: int
 ) -> None:
-    """Round across all judge scores when the absolute-gap total needs correction."""
+    """Preserve both panel means and cross-case judge statistics."""
     shown = [list(map(_score_fraction, panel)) for panel in numbers]
     if shown == exact:
         return
     target = mean_pairwise_absolute(exact)
-    current = mean_pairwise_absolute(shown)
-    if current == target:
-        return
 
     def projections(panels: list[list[Fraction]]) -> tuple[float, ...]:
         components = tuple(_score_at_pass_floor(value) for panel in panels for value in panel)
@@ -1473,30 +1531,6 @@ def _preserve_panel_disagreement(
                     numbers[i][j] = terminating_decimal(new)
         return True
 
-    trial = [panel.copy() for panel in shown]
-    for panel, rounded in zip(exact, trial, strict=True):
-        for column, value in enumerate(panel):
-            # Each score contributes positively to gaps with lower scores
-            # and negatively to gaps with higher scores. Direct rounding
-            # according to that balance, which can vary from case to case.
-            rank = sum((value > other) - (value < other) for other in panel)
-            if not rank or (value * scale).denominator == 1:
-                continue
-            try:
-                terminating_decimal(value)
-            except ValueError:
-                pass
-            else:
-                continue
-            rounding = math.floor if (rank > 0) == (current > target) else math.ceil
-            rounded[column] = Fraction(rounding(value * scale), scale)
-
-    if publish(trial):
-        return
-
-    # A column mean can require the opposite rounding direction from the
-    # disagreement. Compensate in another component, including one whose
-    # exact decimal terminates, without changing its float or either mean.
     def gap_total(panels: list[list[Fraction]]) -> Fraction:
         width = len(panels[0])
         return sum(
@@ -1508,22 +1542,58 @@ def _preserve_panel_disagreement(
             Fraction(),
         )
 
-    residual = gap_total(exact) - gap_total(shown)
-    trial = [panel.copy() for panel in shown]
-    for i, panel in enumerate(shown):
-        for j, value in enumerate(panel):
-            rank = sum((value > other) - (value < other) for other in panel)
-            if not rank:
-                continue
-            correction = residual * scale / rank
-            units = math.ceil(correction) if correction > 0 else math.floor(correction)
-            revised = value + Fraction(units, scale)
-            if not 0 <= revised <= 1:
-                continue
-            trial[i][j] = revised
-            if publish(trial):
-                return
-            trial[i][j] = value
+    def correct(working: list[list[Fraction]]) -> bool:
+        current = mean_pairwise_absolute(working)
+        if current == target:
+            return publish(working)
+        trial = [panel.copy() for panel in working]
+        for panel, rounded in zip(exact, trial, strict=True):
+            for column, value in enumerate(panel):
+                # Each score contributes positively to gaps with lower scores
+                # and negatively to gaps with higher scores. Direct rounding
+                # according to that balance, which can vary from case to case.
+                rank = sum((value > other) - (value < other) for other in panel)
+                if not rank or (value * scale).denominator == 1:
+                    continue
+                try:
+                    terminating_decimal(value)
+                except ValueError:
+                    pass
+                else:
+                    continue
+                rounding = math.floor if (rank > 0) == (current > target) else math.ceil
+                rounded[column] = Fraction(rounding(value * scale), scale)
+
+        if publish(trial):
+            return True
+
+        # A column mean can require the opposite rounding direction from the
+        # disagreement. Compensate in another component, including one whose
+        # exact decimal terminates, without changing its float or either mean.
+        residual = gap_total(exact) - gap_total(working)
+        trial = [panel.copy() for panel in working]
+        for i, panel in enumerate(working):
+            for j, value in enumerate(panel):
+                rank = sum((value > other) - (value < other) for other in panel)
+                if not rank:
+                    continue
+                correction = residual * scale / rank
+                units = math.ceil(correction) if correction > 0 else math.floor(correction)
+                revised = value + Fraction(units, scale)
+                if not 0 <= revised <= 1:
+                    continue
+                trial[i][j] = revised
+                if publish(trial):
+                    return True
+                trial[i][j] = value
+        return False
+
+    if correct(shown):
+        return
+    if projections(shown) != expected:
+        # Independent column rounding can undo the previously corrected row
+        # means. Balance both dimensions before correcting the disagreement.
+        correct(_round_panel_matrix(exact, scale))
 
 
 def _preserve_panel_means(

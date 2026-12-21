@@ -892,13 +892,8 @@ def _standardize(
 def _standardized_value(
     value: float | Decimal, center: float | Fraction, scale: float | Fraction
 ) -> float:
-    if not isinstance(value, float) or isinstance(center, Fraction) or isinstance(scale, Fraction):
-        return fraction_to_float((Fraction(value) - Fraction(center)) / Fraction(scale))
-    gap = value - center
-    if math.isinf(gap):
-        # Rescale before subtracting so a representable quotient survives.
-        return ((value * 0.5 - center * 0.5) / scale) * 2.0
-    return gap / scale
+    # Center and divide in the source units, rounding the quotient only once.
+    return fraction_to_float((Fraction(value) - Fraction(center)) / Fraction(scale))
 
 
 def _fit_logistic(
