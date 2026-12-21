@@ -46,6 +46,7 @@ from promptregress._numeric import (
     decimal_from_json_number,
     decimal_spelling,
     is_finite_number,
+    population_sd,
     sqrt_ratio,
 )
 from promptregress.models import AssertionSpec, Case
@@ -352,25 +353,114 @@ def _weighted_score(parts: Sequence[tuple[_Score | RadicalSum, Fraction]]) -> _E
 def _refine_sample_scores(
     values: Sequence[_ExactScore], *, floor: float = GRADED_MEAN_FLOOR
 ) -> tuple[Fraction, ...]:
-    """Refine radical terms until each score and their mean round unambiguously."""
+    """Refine radical terms until the scores, mean and population SD round correctly."""
+    if all(isinstance(value, Fraction) for value in values):
+        return tuple(value for value in values if isinstance(value, Fraction))
     # Positive irrational terms cannot sum to a rational boundary. Keep the
     # bounds through aggregation, where a different sample can introduce a
     # new boundary even after each individual score has rounded correctly.
     bits = 128
+    variance_checked = False
+    exact_variance: Fraction | None = None
     while True:
         bounds = [
             value.bounds(bits) if isinstance(value, RadicalSum) else (value, value)
             for value in values
         ]
         lower, upper = zip(*bounds, strict=True)
+        mean_lower = sum(lower, Fraction()) / len(values)
+        mean_upper = sum(upper, Fraction()) / len(values)
         if all(
             _score_at_pass_floor(lo, floor=floor) == _score_at_pass_floor(hi, floor=floor)
             for lo, hi in bounds
-        ) and _score_at_pass_floor(sum(lower, Fraction()) / len(values), floor=floor) == (
-            _score_at_pass_floor(sum(upper, Fraction()) / len(values), floor=floor)
+        ) and _score_at_pass_floor(mean_lower, floor=floor) == (
+            _score_at_pass_floor(mean_upper, floor=floor)
         ):
-            return tuple((lo + hi) / 2 for lo, hi in bounds)
+            midpoints = tuple((lo + hi) / 2 for lo, hi in bounds)
+            if len(values) == 1:
+                return midpoints
+            # Bound each deviation from the exact (also bounded) mean.
+            # The sum of squared deviations bounds the population variance.
+            variance_lower = sum(
+                max(lo - mean_upper, mean_lower - hi, Fraction()) ** 2 for lo, hi in bounds
+            ) / len(values)
+            variance_upper = sum(
+                max(abs(lo - mean_upper), abs(hi - mean_lower)) ** 2 for lo, hi in bounds
+            ) / len(values)
+            if sqrt_ratio(*variance_lower.as_integer_ratio()) == sqrt_ratio(
+                *variance_upper.as_integer_ratio()
+            ):
+                return midpoints
+
+            # A rational variance can lie exactly on an SD rounding boundary.
+            # Detect cancellation of radical terms once so refinement can also
+            # terminate at such a boundary.
+            if not variance_checked:
+                exact_variance = _rational_sample_variance(values)
+                variance_checked = True
+            if exact_variance is not None:
+                target = sqrt_ratio(*exact_variance.as_integer_ratio())
+                current = population_sd(midpoints)
+                if current == target:
+                    return midpoints
+                mean = (mean_lower + mean_upper) / 2
+                if not exact_variance:
+                    # Identical irrational scores have intersecting bounds.
+                    return ((max(lower) + min(upper)) / 2,) * len(values)
+                # When the midpoint approximations land on the wrong side
+                # of a tie, move the uncertain scores toward or away from the
+                # mean, still within their certified rounding intervals.
+                if current > target:
+                    trial = tuple(min(max(mean, lo), hi) for lo, hi in bounds)
+                else:
+                    trial = tuple(max((lo, hi), key=lambda v: abs(v - mean)) for lo, hi in bounds)
+                if population_sd(trial) == target:
+                    return trial
         bits *= 2
+
+
+def _rational_sample_variance(values: Sequence[_ExactScore]) -> Fraction | None:
+    """Return the exact variance if the square-root terms cancel."""
+    # Write N**2 * variance as N * sum(score**2) - sum(score)**2.
+    # Each term is a rational coefficient times a square root.
+    products: dict[Fraction, Fraction] = {}
+    totals: dict[Fraction, Fraction] = {}
+
+    def add_square(terms: Sequence[tuple[Fraction, Fraction]], factor: int) -> None:
+        for left, a in terms:
+            for right, b in terms:
+                square = left * right
+                products[square] = products.get(square, Fraction()) + factor * a * b
+
+    for value in values:
+        terms = (
+            ((Fraction(1), value.rational), *value.roots)
+            if isinstance(value, RadicalSum)
+            else ((Fraction(1), value),)
+        )
+        add_square(terms, len(values))
+        for square, weight in terms:
+            totals[square] = totals.get(square, Fraction()) + weight
+    add_square(list(totals.items()), -1)
+
+    # Two radicands represent the same irrational factor when their ratio
+    # is a rational square. Group them without factoring large integers.
+    groups = {Fraction(1): Fraction()}
+    for square, weight in products.items():
+        if not weight:
+            continue
+        for representative in groups:
+            ratio = square / representative
+            root_num = math.isqrt(ratio.numerator)
+            root_den = math.isqrt(ratio.denominator)
+            if root_num**2 == ratio.numerator and root_den**2 == ratio.denominator:
+                groups[representative] += weight * Fraction(root_num, root_den)
+                break
+        else:
+            groups[square] = weight
+    if any(weight for square, weight in groups.items() if square != 1):
+        return None
+    return groups[Fraction(1)] / len(values) ** 2
 
 
 def _score_at_pass_floor(value: _Score | RadicalSum, *, floor: float = GRADED_MEAN_FLOOR) -> float:

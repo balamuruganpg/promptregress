@@ -617,12 +617,32 @@ def format_refusal(exc: RiskRefusal) -> str:
     return strip_unpaired_surrogates("\n".join(lines) + "\n")
 
 
+def render_risk_json(payload: Mapping[str, object]) -> str:
+    """Render JSON with exact binary64 standardization parameters."""
+    report = dict(payload)
+    for key in ("means", "scales"):
+        values = report.get(key)
+        if isinstance(values, list):
+            # The float itself retains its binary value in risk_to_dict.
+            # Its shortest JSON spelling can alter centering or scaling
+            # when a feature is concentrated within a few ulps.
+            report[key] = [
+                Decimal.from_float(value)
+                if isinstance(value, float)
+                and math.isfinite(value)
+                and Decimal.from_float(value) != Decimal(str(value))
+                else value
+                for value in values
+            ]
+    return _dumps_with_decimals(report, indent=2, allow_nan=False) + "\n"
+
+
 def write_risk_json(payload: Mapping[str, object], path: str | Path) -> None:
     """Write ``payload`` as indented JSON. Rejects NaN and Infinity.
 
     The write is atomic. A short write leaves the previous file in place.
     """
-    atomic_write_text(path, _dumps_with_decimals(dict(payload), indent=2, allow_nan=False) + "\n")
+    atomic_write_text(path, render_risk_json(payload))
 
 
 def _mean_number(center: float | Fraction) -> float | Decimal:
@@ -630,7 +650,9 @@ def _mean_number(center: float | Fraction) -> float | Decimal:
     # binary value by a substantial part of a feature's scale.
     if isinstance(center, float) and 0 < abs(center) < sys.float_info.min:
         return Decimal.from_float(center)
-    return mean_latency_number(center)
+    # A rational parameter whose decimal spelling happens to round-trip as
+    # a float must still retain its rational value when rendered as JSON.
+    return mean_latency_number(center, exact_float_value=True)
 
 
 def _case_risk_to_dict(item: CaseRisk, observed: Mapping[str, int] | None) -> dict[str, object]:

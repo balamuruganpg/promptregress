@@ -134,6 +134,7 @@ from promptregress.risk import (
     load_comparison,
     rank_cases,
     refusal_to_dict,
+    render_risk_json,
     risk_to_dict,
     train,
     write_risk_json,
@@ -2057,7 +2058,7 @@ def _cmd_risk(args: argparse.Namespace) -> int:
     if args.out:
         write_risk_json(payload, str(args.out))
     if args.json:
-        print(_dumps_with_decimals(payload, indent=2, allow_nan=False))
+        print(render_risk_json(payload), end="")
     else:
         print(
             format_risk(

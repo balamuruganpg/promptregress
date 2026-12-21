@@ -1462,6 +1462,17 @@ def _preserve_panel_disagreement(
         )
         return components + means
 
+    expected = projections(exact)
+
+    def publish(trial: list[list[Fraction]]) -> bool:
+        if mean_pairwise_absolute(trial) != target or projections(trial) != expected:
+            return False
+        for i, (before, after) in enumerate(zip(shown, trial, strict=True)):
+            for j, (old, new) in enumerate(zip(before, after, strict=True)):
+                if old != new:
+                    numbers[i][j] = terminating_decimal(new)
+        return True
+
     trial = [panel.copy() for panel in shown]
     for panel, rounded in zip(exact, trial, strict=True):
         for column, value in enumerate(panel):
@@ -1480,11 +1491,39 @@ def _preserve_panel_disagreement(
             rounding = math.floor if (rank > 0) == (current > target) else math.ceil
             rounded[column] = Fraction(rounding(value * scale), scale)
 
-    if mean_pairwise_absolute(trial) == target and projections(trial) == projections(exact):
-        for i, (before, after) in enumerate(zip(shown, trial, strict=True)):
-            for j, (old, new) in enumerate(zip(before, after, strict=True)):
-                if old != new:
-                    numbers[i][j] = terminating_decimal(new)
+    if publish(trial):
+        return
+
+    # A column mean can require the opposite rounding direction from the
+    # disagreement. Compensate in another component, including one whose
+    # exact decimal terminates, without changing its float or either mean.
+    def gap_total(panels: list[list[Fraction]]) -> Fraction:
+        width = len(panels[0])
+        return sum(
+            (
+                (2 * index - width + 1) * value
+                for panel in panels
+                for index, value in enumerate(sorted(panel))
+            ),
+            Fraction(),
+        )
+
+    residual = gap_total(exact) - gap_total(shown)
+    trial = [panel.copy() for panel in shown]
+    for i, panel in enumerate(shown):
+        for j, value in enumerate(panel):
+            rank = sum((value > other) - (value < other) for other in panel)
+            if not rank:
+                continue
+            correction = residual * scale / rank
+            units = math.ceil(correction) if correction > 0 else math.floor(correction)
+            revised = value + Fraction(units, scale)
+            if not 0 <= revised <= 1:
+                continue
+            trial[i][j] = revised
+            if publish(trial):
+                return
+            trial[i][j] = value
 
 
 def _preserve_panel_means(

@@ -9,13 +9,15 @@ difference is 0 with a point interval. This is a ranking, not a gate.
 
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from decimal import Decimal
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from promptregress._numeric import decimal_spelling
 from promptregress.cache import ResponseCache
 from promptregress.gate import _decision_places, _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text
@@ -209,6 +211,23 @@ def rank_runs(
     """
     if len(finished) < 2:
         raise MatrixError("A matrix needs at least two named configs")
+    # Use one score unit throughout the matrix, including the paired
+    # comparisons. Otherwise the reference can change with the numeric
+    # types of the two runs involved in a comparison.
+    if any(isinstance(case.score, Decimal) for _, run, _ in finished for case in run.results):
+        finished = [
+            (
+                config,
+                replace(
+                    run,
+                    results=[
+                        replace(case, score=decimal_spelling(case.score)) for case in run.results
+                    ],
+                ),
+                model,
+            )
+            for config, run, model in finished
+        ]
     ordered = sorted(finished, key=lambda item: (-item[1]._exact_mean_score(), item[0].name))
     best_config, best_run, _best_model = ordered[0]
     rows: list[MatrixRow] = []

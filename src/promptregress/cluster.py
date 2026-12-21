@@ -333,14 +333,25 @@ def _precise_cosine_distance(
     left: Sequence[float | Fraction], right: Sequence[float | Fraction]
 ) -> Decimal:
     dot, norms = cosine_products(left, right)
-    if not norms:
+    if not dot or not norms:
         return Decimal(1)
-    with localcontext(Context(prec=40)):
+    # Distances near 1 need extra absolute precision to retain a small
+    # nonzero cosine. The ratio's bit lengths bound the lost digits.
+    precision = 40 + max(0, (norms.bit_length() // 2 - abs(dot).bit_length()) // 3)
+    with localcontext(Context(prec=precision)):
         norm = Decimal(norms).sqrt()
         if dot > 0:
             # Rationalize 1 - cos to avoid cancellation for nearby directions.
             return Decimal(norms - dot * dot) / (norm * (norm + dot))
         return 1 - Decimal(dot) / norm
+
+
+def _cosine_distance_key(
+    left: Sequence[float | Fraction], right: Sequence[float | Fraction]
+) -> Fraction:
+    """Order cosine distances exactly using the negated signed squared cosine."""
+    dot, norms = cosine_products(left, right)
+    return Fraction(-dot * abs(dot), norms) if norms else Fraction()
 
 
 def _check_seed(seed: int) -> None:
@@ -359,7 +370,9 @@ def _init_centroids(
     chosen = {first}
     while len(centroids) < k:
         distances = [
-            min(_precise_cosine_distance(point, centroid) for centroid in centroids)
+            _precise_cosine_distance(
+                point, min(centroids, key=lambda centroid: _cosine_distance_key(point, centroid))
+            )
             for point in points
         ]
         with localcontext(Context(prec=40)):
@@ -384,17 +397,10 @@ def _init_centroids(
 def _assign(
     points: Sequence[Sequence[Fraction]], centroids: Sequence[Sequence[Fraction]]
 ) -> list[int]:
-    labels: list[int] = []
-    for point in points:
-        best_index = 0
-        best_distance = _precise_cosine_distance(point, centroids[0])
-        for index in range(1, len(centroids)):
-            distance = _precise_cosine_distance(point, centroids[index])
-            if distance < best_distance:
-                best_distance = distance
-                best_index = index
-        labels.append(best_index)
-    return labels
+    return [
+        min(range(len(centroids)), key=lambda index: _cosine_distance_key(point, centroids[index]))
+        for point in points
+    ]
 
 
 def _update_centroids(
@@ -428,10 +434,10 @@ def _reseed_empty(
 ) -> list[list[Fraction]]:
     """Point the empty centroids at the rows farthest from their own centroid."""
     distances = [
-        _precise_cosine_distance(point, centroids[label])
+        _cosine_distance_key(point, centroids[label])
         for point, label in zip(points, labels, strict=True)
     ]
-    order = sorted(range(len(points)), key=lambda index: (distances[index].copy_negate(), index))
+    order = sorted(range(len(points)), key=lambda index: (-distances[index], index))
     used: set[int] = set()
     updated = [list(centroid) for centroid in centroids]
     for cluster_index, count in enumerate(counts):
