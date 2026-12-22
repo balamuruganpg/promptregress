@@ -61,16 +61,86 @@ def binary_gap_float(value: int | float | Decimal) -> float | None:
     return None
 
 
+def _significant_digits(text: str) -> int:
+    """Count significant digits in a shortest float spelling."""
+    body = text.strip().lower()
+    if body[:1] in "+-":
+        body = body[1:]
+    mantissa, _separator, _exponent = body.partition("e")
+    digits = mantissa.replace(".", "").lstrip("0")
+    return len(digits) if digits else 1
+
+
+def spelling_drops_digits(value: float) -> bool:
+    """True when ``str(value)`` drops bits of ``Decimal.from_float(value)``.
+
+    Binary64 has just under 16 significant decimal digits. A shortest
+    round-trip of 16 or 17 digits, such as ``1/3`` or ``float(2**60)``, is a
+    full-precision rounding and is a different rational from the exact binary
+    value. Shorter spellings, such as ``0.1`` and ``0.3``, are that float's
+    own decimal.
+    """
+    if not math.isfinite(value):
+        return False
+    if Decimal.from_float(value) == Decimal(str(value)):
+        return False
+    return _significant_digits(str(value)) >= 16
+
+
+def _nearer_short_spelling(value: float, group: Sequence[int | float | Decimal]) -> bool:
+    """True when ``group`` should read ``value`` as ``Decimal(str(value))``.
+
+    ``Decimal.from_float(value)`` in the group wins: that is the same number
+    as the float, and an unrelated spelling such as ``Decimal("0.25")`` must
+    not split them. A different decimal that rounds to ``value`` and sits
+    closer to the shortest spelling than to the exact binary value, such as
+    ``Decimal("1000000000000000100.1")`` beside ``float("1.0000000000000001e18")``,
+    keeps that shortest spelling so the source-unit gap stays intact.
+    """
+    if not spelling_drops_digits(value):
+        return True
+    exact = Decimal.from_float(value)
+    short = Decimal(str(value))
+    if any(isinstance(other, Decimal) and other == exact for other in group):
+        return False
+    for other in group:
+        if not isinstance(other, Decimal):
+            continue
+        try:
+            as_float = float(other)
+        except (OverflowError, ValueError):
+            continue
+        if not math.isfinite(as_float) or as_float != value:
+            continue
+        if abs(other - short) < abs(other - exact):
+            return True
+    return False
+
+
+def unit_decimal(value: int | float | Decimal, group: Sequence[int | float | Decimal]) -> Decimal:
+    """Decimal for one value when ``group`` uses decimal spellings.
+
+    Short floats use :func:`decimal_spelling`, so ``0.1`` matches
+    ``Decimal("0.1")``. A float whose shortest spelling drops digits stays
+    on ``Decimal.from_float`` unless :func:`_nearer_short_spelling` says the
+    group is using that shortest spelling. Decimals are kept as written.
+    """
+    if isinstance(value, float) and not _nearer_short_spelling(value, group):
+        return Decimal.from_float(value)
+    return decimal_spelling(value)
+
+
 def aligned_decimals(values: Sequence[int | float | Decimal]) -> list[Decimal]:
     """Compare one group without splitting a float from ``Decimal.from_float``.
 
-    Shortest spellings stay in force, so ``0.1`` matches ``Decimal("0.1")`` and
-    ``Decimal(str(x))`` stays distinct from ``Decimal.from_float(x)``. A float
-    moves onto ``Decimal.from_float`` only when that exact decimal is also in
-    the group. Other floats keep :func:`decimal_spelling`.
+    ``0.1`` matches ``Decimal("0.1")``. ``Decimal(str(x))`` stays distinct from
+    ``Decimal.from_float(x)`` when the shortest spelling drops digits. A float
+    with that gap stays on ``Decimal.from_float`` even when the group also
+    contains ``Decimal("0.25")`` or ``Decimal("0.1")``. Other floats keep
+    :func:`decimal_spelling`.
     """
     if any(uses_decimal_spelling(value) for value in values):
-        return [decimal_spelling(value) for value in values]
+        return [unit_decimal(value, values) for value in values]
     gaps = {gap for value in values if (gap := binary_gap_float(value)) is not None}
     if not gaps:
         return [decimal_spelling(value) for value in values]
@@ -107,9 +177,10 @@ def uses_decimal_spelling(value: int | float | Decimal) -> bool:
     ``Decimal("0.1")`` is finer than binary64. ``Decimal("0")`` and
     ``Decimal("0.25")`` are exact binary64 values whose shortest spelling is
     that same rational, so the group keeps JSON spellings and ``0.1`` matches
-    ``Decimal("0.1")``. ``Decimal.from_float(1/3)`` is an exact binary64 value
-    whose shortest spelling is a different rational. It stays on the float's
-    fraction, so it matches ``1/3`` instead of ``Decimal(str(1/3))``.
+    ``Decimal("0.1")``. That spelling must not rewrite a different score whose
+    shortest form drops digits: ``1/3`` stays on ``Decimal.from_float(1/3)``.
+    ``Decimal.from_float(1/3)`` itself does not put the group on decimal
+    spellings, so it matches ``1/3`` instead of ``Decimal(str(1/3))``.
     """
     if not isinstance(value, Decimal):
         return False
@@ -124,15 +195,28 @@ def uses_decimal_spelling(value: int | float | Decimal) -> bool:
     return True
 
 
-def score_fractions(values: Sequence[float | Decimal]) -> list[Fraction]:
+def score_fractions(
+    values: Sequence[float | Decimal],
+    *,
+    decimal_units: bool | None = None,
+    group: Sequence[float | Decimal] | None = None,
+) -> list[Fraction]:
     """Use consistent source units for a group containing precise decimal scores.
 
     ``Decimal.from_float(x)`` stays on the float's rational when its shortest
-    spelling is a different number. A decimal that is already that spelling,
-    or finer than binary64, rewrites the group through :func:`decimal_spelling`.
+    spelling is a different number. A decimal that is already a short spelling,
+    or finer than binary64, puts the group on decimal spellings. Floats whose
+    shortest spelling drops digits stay on ``Decimal.from_float`` unless a
+    different decimal in the group is nearer that shortest spelling.
+    ``Decimal("0.25")`` therefore does not split ``1/3`` from
+    ``Decimal.from_float(1/3)``. Pass ``decimal_units`` and ``group`` when the
+    choice was made for a wider group than ``values``.
     """
-    if any(uses_decimal_spelling(value) for value in values):
-        return [Fraction(decimal_spelling(value)) for value in values]
+    context = values if group is None else group
+    if decimal_units is None:
+        decimal_units = any(uses_decimal_spelling(value) for value in context)
+    if decimal_units:
+        return [Fraction(unit_decimal(value, context)) for value in values]
     return [Fraction(value) for value in values]
 
 

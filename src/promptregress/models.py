@@ -2,6 +2,7 @@
 
 import math
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
@@ -214,12 +215,20 @@ class RunResult:
     def mean_score(self) -> float:
         return float(self._exact_mean_score())
 
-    def _exact_mean_score(self, *, decimal_units: bool = False) -> Fraction:
+    def _exact_mean_score(
+        self,
+        *,
+        decimal_units: bool = False,
+        group: Sequence[float | Decimal] | None = None,
+    ) -> Fraction:
         if not self.results:
             return Fraction()
         scores = [result.score for result in self.results]
+        # A wider comparison can force decimal spellings. Floats whose
+        # shortest spelling drops digits still stay on Decimal.from_float
+        # unless the wider group is nearer that shortest spelling.
         values = (
-            [Fraction(decimal_spelling(score)) for score in scores]
+            score_fractions(scores, decimal_units=True, group=group)
             if decimal_units
             else score_fractions(scores)
         )

@@ -34,9 +34,9 @@ from pathlib import Path
 from statistics import pvariance
 
 from promptregress._numeric import (
-    decimal_spelling,
     score_fractions,
     sqrt_ratio,
+    unit_decimal,
     uses_decimal_spelling,
 )
 from promptregress.baseline import _NAME, _saved_at, baselines_dir, load_baseline
@@ -251,9 +251,10 @@ def _one_case(
     passed = tuple(item[0] for item in points)
     scores = tuple(item[1] for item in points)
     # Decimal.from_float(x) whose shortest spelling differs is x. Rewriting
-    # that pair through Decimal(str(x)) would invent a spread.
+    # that pair through Decimal(str(x)) would invent a spread. Decimal("0.25")
+    # is its own float's spelling and must not spell a different gap float.
     if any(uses_decimal_spelling(score) for score in scores):
-        scores = tuple(decimal_spelling(score) for score in scores)
+        scores = tuple(unit_decimal(score, scores) for score in scores)
     present = len(scores)
     average = float(sum(map(Fraction, scores), Fraction()) / present)
     if present == n_suite:

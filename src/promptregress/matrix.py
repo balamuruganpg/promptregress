@@ -16,7 +16,7 @@ from typing import Any
 
 import yaml
 
-from promptregress._numeric import decimal_spelling, uses_decimal_spelling
+from promptregress._numeric import unit_decimal, uses_decimal_spelling
 from promptregress.cache import ResponseCache
 from promptregress.gate import _decision_places, _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text
@@ -215,14 +215,17 @@ def rank_runs(
     # change with the numeric types of the two runs. Decimal.from_float(x)
     # whose shortest spelling differs from x is that float: rewriting it
     # through Decimal(str(x)) would split one value into two ranks.
-    if any(uses_decimal_spelling(case.score) for _, run, _ in finished for case in run.results):
+    # Decimal("0.25") is that float's own spelling and must not do so either.
+    scores = [case.score for _, run, _ in finished for case in run.results]
+    if any(uses_decimal_spelling(score) for score in scores):
         finished = [
             (
                 config,
                 replace(
                     run,
                     results=[
-                        replace(case, score=decimal_spelling(case.score)) for case in run.results
+                        replace(case, score=unit_decimal(case.score, scores))
+                        for case in run.results
                     ],
                 ),
                 model,

@@ -45,6 +45,7 @@ from promptregress._numeric import (
     decimal_from_json_number,
     decimal_spelling,
     is_finite_number,
+    unit_decimal,
     uses_decimal_spelling,
 )
 from promptregress.gate import _column_places, _fmt_at
@@ -564,8 +565,10 @@ def _checked_matrix(
         raise ValueError("IRT needs at least one model")
     rows: list[list[float | Decimal]] = []
     # Decimal.from_float(x) whose shortest spelling differs is that float.
-    # Spelling it would rank the decimal above or below x.
-    decimal_units = any(uses_decimal_spelling(value) for row in matrix for value in row)
+    # Spelling it would rank the decimal above or below x. An exact spelling
+    # such as Decimal("0.25") must not spell a different gap float either.
+    flat = [value for row in matrix for value in row]
+    decimal_units = any(uses_decimal_spelling(value) for value in flat)
     width = len(case_ids)
     for row in matrix:
         if len(row) != width:
@@ -576,7 +579,7 @@ def _checked_matrix(
                 raise ValueError("matrix entries must be finite numbers in [0, 1]")
             if not is_finite_number(value) or value < 0.0 or value > 1.0:
                 raise ValueError("matrix entries must be finite numbers in [0, 1]")
-            values.append(decimal_spelling(value) if decimal_units else float(value))
+            values.append(unit_decimal(value, flat) if decimal_units else float(value))
         rows.append(values)
     return rows
 

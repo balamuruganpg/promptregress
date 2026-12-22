@@ -175,13 +175,16 @@ def pareto_frontier(points: Sequence[VariantPoint]) -> ParetoReport:
     axes, omitted = _choose_axes(cleaned)
     on_frontier = _frontier_mask(cleaned, axes)
     closest = _closest_map(cleaned, axes, on_frontier)
+    # Dominance already aligns Decimal.from_float(x) with x. The display order
+    # has to use that same cost, or Decimal(str(x)) sorts the tied pair apart.
+    cost_units = _cost_units(cleaned, axes)
     frontier = sorted(
         (point for index, point in enumerate(cleaned) if on_frontier[index]),
-        key=lambda point: _order_key(point, axes),
+        key=lambda point: _order_key(point, axes, cost_units),
     )
     dominated = sorted(
         (point for index, point in enumerate(cleaned) if not on_frontier[index]),
-        key=lambda point: (closest[point.name], *_order_key(point, axes)),
+        key=lambda point: (closest[point.name], *_order_key(point, axes, cost_units)),
     )
     rows = tuple(_row(point, on=True, dominated_by=None) for point in frontier) + tuple(
         _row(point, on=False, dominated_by=closest[point.name]) for point in dominated
@@ -213,7 +216,13 @@ def dominates(winner: VariantPoint, loser: VariantPoint, axes: Sequence[str]) ->
     return strict
 
 
-def point_from_run(run: RunResult, *, source: str, decimal_units: bool = False) -> VariantPoint:
+def point_from_run(
+    run: RunResult,
+    *,
+    source: str,
+    decimal_units: bool = False,
+    group: Sequence[float | Decimal] | None = None,
+) -> VariantPoint:
     """Build a point from a loaded run's mean score, cost, and mean latency.
 
     ``cost.usd`` of null, and a run with no cost estimate, are a missing
@@ -223,7 +232,7 @@ def point_from_run(run: RunResult, *, source: str, decimal_units: bool = False) 
     if run.cost is not None and run.cost.usd is not None:
         cost = run.cost.exact_usd if run.cost.exact_usd is not None else run.cost.usd
     latency = run.mean_latency_ms
-    exact_score = run._exact_mean_score(decimal_units=decimal_units)
+    exact_score = run._exact_mean_score(decimal_units=decimal_units, group=group)
     score = float(exact_score)
     exact_latency = (
         run._exact_total_latency_ms() / len(run.results)
@@ -264,14 +273,13 @@ def load_variants(paths: Sequence[str | Path]) -> list[VariantPoint]:
     loaded = [_runs_from_payload(_read_json_object(Path(path)), Path(path)) for path in paths]
     # Decimal spellings are shared across the loaded runs. Decimal.from_float(x)
     # whose shortest spelling differs is already x, so it must not rewrite the
-    # other run through Decimal(str(x)).
-    decimal_units = any(
-        uses_decimal_spelling(case.score)
-        for report in loaded
-        for run, _ in report
-        for case in run.results
-    )
-    reports = [_points_for_runs(report, decimal_units=decimal_units) for report in loaded]
+    # other run through Decimal(str(x)). A decimal nearer that shortest spelling
+    # still shares it.
+    pooled = [case.score for report in loaded for run, _ in report for case in run.results]
+    decimal_units = any(uses_decimal_spelling(score) for score in pooled)
+    reports = [
+        _points_for_runs(report, decimal_units=decimal_units, group=pooled) for report in loaded
+    ]
     names = _pooled_config_names([[point.name for point in points] for points in reports])
     return [
         replace(point, name=name)
@@ -794,10 +802,26 @@ def _at_least_as_good(
     return left <= right, left < right
 
 
-def _order_key(point: VariantPoint, axes: Sequence[str]) -> tuple[object, ...]:
+def _cost_units(points: Sequence[VariantPoint], axes: Sequence[str]) -> Mapping[str, Decimal]:
+    """Group cost units. A float and ``Decimal.from_float`` of it tie."""
+    if _AXIS_COST not in axes:
+        return {}
+    units = aligned_decimals([_required_cost(point) for point in points])
+    return {point.name: unit for point, unit in zip(points, units, strict=True)}
+
+
+def _order_key(
+    point: VariantPoint,
+    axes: Sequence[str],
+    cost_units: Mapping[str, Decimal] | None = None,
+) -> tuple[object, ...]:
     parts: list[object] = [-_axis_value(point, _AXIS_SCORE)]
     for axis in _MINIMISE:
-        if axis in axes:
+        if axis not in axes:
+            continue
+        if axis == _AXIS_COST and cost_units is not None:
+            parts.append(cost_units[point.name])
+        else:
             parts.append(_axis_value(point, axis))
     parts.append(point.name)
     return tuple(parts)
@@ -842,16 +866,23 @@ def _run_from_side(raw: dict[str, Any], path: Path, side: str | None) -> tuple[R
 
 
 def _points_for_runs(
-    runs: Sequence[tuple[RunResult, str]], *, decimal_units: bool = False
+    runs: Sequence[tuple[RunResult, str]],
+    *,
+    decimal_units: bool = False,
+    group: Sequence[float | Decimal] | None = None,
 ) -> list[VariantPoint]:
     # Precise decimal scores and ordinary report floats must share units
     # across the frontier, including when they came from separate reports.
     # Decimal.from_float(x) with a different shortest spelling already shares
-    # the float's fraction.
-    decimal_units = decimal_units or any(
-        uses_decimal_spelling(case.score) for run, _ in runs for case in run.results
-    )
-    return [point_from_run(run, source=source, decimal_units=decimal_units) for run, source in runs]
+    # the float's fraction. A decimal nearer the shortest spelling still uses it.
+    pooled = group
+    if pooled is None:
+        pooled = [case.score for run, _ in runs for case in run.results]
+    decimal_units = decimal_units or any(uses_decimal_spelling(score) for score in pooled)
+    return [
+        point_from_run(run, source=source, decimal_units=decimal_units, group=pooled)
+        for run, source in runs
+    ]
 
 
 def _read_json_object(path: Path) -> dict[str, Any]:
