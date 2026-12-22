@@ -304,7 +304,12 @@ def train(
             n_comparisons=n_comparisons,
         )
     train_rows, hold_rows, split_name = _split(examples, n_comparisons, fraction)
-    decimal_scores = any(isinstance(row.features[0], Decimal) for row in train_rows)
+    # A Decimal equal to its float, such as Decimal("0.25"), must not rewrite
+    # other scores as Decimal(str(float)). That spelling is not equal to 1/3,
+    # while Decimal.from_float(1/3) is, so the two inputs would no longer share
+    # one probability. A Decimal finer than binary64 still uses those spellings,
+    # so 0.1 and Decimal("0.1") share a unit and a longer spelling stays distinct.
+    decimal_scores = any(_needs_decimal_score_units(row.features[0]) for row in train_rows)
     features = [_feature_units(row.features, decimal_scores) for row in train_rows]
     means, scales = _fit_scale(features)
     train_x = [_standardize(row, means, scales) for row in features]
@@ -734,6 +739,19 @@ def _feature_matrix(
             )
         rows.append(_feature_units(row, model._decimal_score_units))
     return rows
+
+
+def _needs_decimal_score_units(score: float | Decimal) -> bool:
+    """True when a score is a Decimal that is not an exact binary64 value."""
+    if not isinstance(score, Decimal):
+        return False
+    try:
+        as_float = float(score)
+    except OverflowError:
+        return True
+    if not math.isfinite(as_float):
+        return True
+    return score != Decimal.from_float(as_float)
 
 
 def _feature_units(
