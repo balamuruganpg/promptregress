@@ -10,14 +10,13 @@ difference is 0 with a point interval. This is a ranking, not a gate.
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from decimal import Decimal
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from promptregress._numeric import decimal_spelling
+from promptregress._numeric import decimal_spelling, uses_decimal_spelling
 from promptregress.cache import ResponseCache
 from promptregress.gate import _decision_places, _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text
@@ -211,10 +210,12 @@ def rank_runs(
     """
     if len(finished) < 2:
         raise MatrixError("A matrix needs at least two named configs")
-    # Use one score unit throughout the matrix, including the paired
-    # comparisons. Otherwise the reference can change with the numeric
-    # types of the two runs involved in a comparison.
-    if any(isinstance(case.score, Decimal) for _, run, _ in finished for case in run.results):
+    # Use one score unit throughout the matrix when a decimal spelling is in
+    # play, including the paired comparisons. Otherwise the reference can
+    # change with the numeric types of the two runs. Decimal.from_float(x)
+    # whose shortest spelling differs from x is that float: rewriting it
+    # through Decimal(str(x)) would split one value into two ranks.
+    if any(uses_decimal_spelling(case.score) for _, run, _ in finished for case in run.results):
         finished = [
             (
                 config,

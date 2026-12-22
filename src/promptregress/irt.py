@@ -41,7 +41,12 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal, overload
 
-from promptregress._numeric import decimal_from_json_number, decimal_spelling, is_finite_number
+from promptregress._numeric import (
+    decimal_from_json_number,
+    decimal_spelling,
+    is_finite_number,
+    uses_decimal_spelling,
+)
 from promptregress.gate import _column_places, _fmt_at
 from promptregress.loading import _JSONFloat as _ReportFloat
 from promptregress.loading import loads_strict_json, strip_utf8_bom_text
@@ -558,7 +563,9 @@ def _checked_matrix(
     if not model_names:
         raise ValueError("IRT needs at least one model")
     rows: list[list[float | Decimal]] = []
-    decimal_units = any(isinstance(value, Decimal) for row in matrix for value in row)
+    # Decimal.from_float(x) whose shortest spelling differs is that float.
+    # Spelling it would rank the decimal above or below x.
+    decimal_units = any(uses_decimal_spelling(value) for row in matrix for value in row)
     width = len(case_ids)
     for row in matrix:
         if len(row) != width:

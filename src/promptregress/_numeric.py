@@ -40,9 +40,55 @@ def decimal_spelling(value: int | float | Decimal) -> Decimal:
     return Decimal(str(value)) if isinstance(value, float) else Decimal(value)
 
 
+def needs_decimal_score_units(value: int | float | Decimal) -> bool:
+    """True when a score is a Decimal that is not an exact binary64 value.
+
+    ``Decimal("0.25")`` and ``Decimal.from_float(1/3)`` are exact binary64
+    values. ``Decimal("0.1")`` is finer than binary64, so it does not compare
+    equal to ``Decimal.from_float(0.1)``.
+    """
+    if not isinstance(value, Decimal):
+        return False
+    try:
+        as_float = float(value)
+    except OverflowError:
+        return True
+    if not math.isfinite(as_float):
+        return True
+    return value != Decimal.from_float(as_float)
+
+
+def uses_decimal_spelling(value: int | float | Decimal) -> bool:
+    """True when a Decimal should put its score group on decimal spellings.
+
+    ``Decimal("0.1")`` is finer than binary64. ``Decimal("0")`` and
+    ``Decimal("0.25")`` are exact binary64 values whose shortest spelling is
+    that same rational, so the group keeps JSON spellings and ``0.1`` matches
+    ``Decimal("0.1")``. ``Decimal.from_float(1/3)`` is an exact binary64 value
+    whose shortest spelling is a different rational. It stays on the float's
+    fraction, so it matches ``1/3`` instead of ``Decimal(str(1/3))``.
+    """
+    if not isinstance(value, Decimal):
+        return False
+    try:
+        as_float = float(value)
+    except OverflowError:
+        return True
+    if not math.isfinite(as_float):
+        return True
+    if value == Decimal.from_float(as_float) and value != Decimal(str(as_float)):
+        return False
+    return True
+
+
 def score_fractions(values: Sequence[float | Decimal]) -> list[Fraction]:
-    """Use consistent source units for a group containing precise decimal scores."""
-    if any(isinstance(value, Decimal) for value in values):
+    """Use consistent source units for a group containing precise decimal scores.
+
+    ``Decimal.from_float(x)`` stays on the float's rational when its shortest
+    spelling is a different number. A decimal that is already that spelling,
+    or finer than binary64, rewrites the group through :func:`decimal_spelling`.
+    """
+    if any(uses_decimal_spelling(value) for value in values):
         return [Fraction(decimal_spelling(value)) for value in values]
     return [Fraction(value) for value in values]
 

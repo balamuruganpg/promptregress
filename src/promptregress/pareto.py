@@ -64,7 +64,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from promptregress._numeric import format_fraction, mean_latency_numbers
+from promptregress._numeric import format_fraction, mean_latency_numbers, uses_decimal_spelling
 from promptregress.history import is_history_record
 from promptregress.irt import run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
@@ -252,8 +252,11 @@ def load_variants(paths: Sequence[str | Path]) -> list[VariantPoint]:
     Other duplicate names are reported by :func:`pareto_frontier`.
     """
     loaded = [_runs_from_payload(_read_json_object(Path(path)), Path(path)) for path in paths]
+    # Decimal spellings are shared across the loaded runs. Decimal.from_float(x)
+    # whose shortest spelling differs is already x, so it must not rewrite the
+    # other run through Decimal(str(x)).
     decimal_units = any(
-        isinstance(case.score, Decimal)
+        uses_decimal_spelling(case.score)
         for report in loaded
         for run, _ in report
         for case in run.results
@@ -811,8 +814,10 @@ def _points_for_runs(
 ) -> list[VariantPoint]:
     # Precise decimal scores and ordinary report floats must share units
     # across the frontier, including when they came from separate reports.
+    # Decimal.from_float(x) with a different shortest spelling already shares
+    # the float's fraction.
     decimal_units = decimal_units or any(
-        isinstance(case.score, Decimal) for run, _ in runs for case in run.results
+        uses_decimal_spelling(case.score) for run, _ in runs for case in run.results
     )
     return [point_from_run(run, source=source, decimal_units=decimal_units) for run, source in runs]
 

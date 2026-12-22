@@ -33,7 +33,12 @@ from fractions import Fraction
 from pathlib import Path
 from statistics import pvariance
 
-from promptregress._numeric import decimal_spelling, score_fractions, sqrt_ratio
+from promptregress._numeric import (
+    decimal_spelling,
+    score_fractions,
+    sqrt_ratio,
+    uses_decimal_spelling,
+)
 from promptregress.baseline import _NAME, _saved_at, baselines_dir, load_baseline
 from promptregress.gate import _distinct_column_places, _fmt_at
 from promptregress.models import RunResult
@@ -245,7 +250,9 @@ def _one_case(
 ) -> FlakyCase:
     passed = tuple(item[0] for item in points)
     scores = tuple(item[1] for item in points)
-    if any(isinstance(score, Decimal) for score in scores):
+    # Decimal.from_float(x) whose shortest spelling differs is x. Rewriting
+    # that pair through Decimal(str(x)) would invent a spread.
+    if any(uses_decimal_spelling(score) for score in scores):
         scores = tuple(decimal_spelling(score) for score in scores)
     present = len(scores)
     average = float(sum(map(Fraction, scores), Fraction()) / present)
