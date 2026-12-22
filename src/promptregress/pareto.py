@@ -173,11 +173,14 @@ def pareto_frontier(points: Sequence[VariantPoint]) -> ParetoReport:
     cleaned = [_validate(point) for point in points]
     _reject_duplicates(cleaned)
     axes, omitted = _choose_axes(cleaned)
-    on_frontier = _frontier_mask(cleaned, axes)
-    closest = _closest_map(cleaned, axes, on_frontier)
-    # Dominance already aligns Decimal.from_float(x) with x. The display order
-    # has to use that same cost, or Decimal(str(x)) sorts the tied pair apart.
+    # One cost alignment for the whole set. Pairwise dominates realigns two
+    # costs, so a float beside a decimal nearer Decimal(str(float)) reads as
+    # that short spelling even when Decimal.from_float of the float is also
+    # in the set. The frontier, the closest dominator, and the display order
+    # share this alignment, or the rows are not one Pareto order.
     cost_units = _cost_units(cleaned, axes)
+    on_frontier = _frontier_mask(cleaned, axes, cost_units)
+    closest = _closest_map(cleaned, axes, on_frontier, cost_units)
     frontier = sorted(
         (point for index, point in enumerate(cleaned) if on_frontier[index]),
         key=lambda point: _order_key(point, axes, cost_units),
@@ -197,7 +200,19 @@ def dominates(winner: VariantPoint, loser: VariantPoint, axes: Sequence[str]) ->
 
     ``axes`` is a subset of ``score``, ``cost``, and ``latency``. Score is
     maximised. Cost and latency are minimised. The comparison is exact.
+    Cost is aligned on this pair. :func:`pareto_frontier` aligns every cost
+    in the set instead, so a third cost can change which spelling a float uses.
     """
+    return _dominates(winner, loser, axes, None)
+
+
+def _dominates(
+    winner: VariantPoint,
+    loser: VariantPoint,
+    axes: Sequence[str],
+    cost_units: Mapping[str, Decimal] | None,
+) -> bool:
+    """Dominance on ``axes``. ``cost_units`` is the set alignment, if any."""
     if not axes:
         raise ValueError("dominates needs at least one axis")
     strict = False
@@ -205,7 +220,11 @@ def dominates(winner: VariantPoint, loser: VariantPoint, axes: Sequence[str]) ->
     right: float | Decimal | Fraction
     for axis in axes:
         if axis == _AXIS_COST:
-            left, right = _aligned_costs(winner, loser)
+            if cost_units is None:
+                left, right = _aligned_costs(winner, loser)
+            else:
+                left = cost_units[winner.name]
+                right = cost_units[loser.name]
         else:
             left = _axis_value(winner, axis)
             right = _axis_value(loser, axis)
@@ -682,13 +701,17 @@ def _choose_axes(points: Sequence[VariantPoint]) -> tuple[tuple[str, ...], tuple
     return tuple(axes), tuple(omitted)
 
 
-def _frontier_mask(points: Sequence[VariantPoint], axes: Sequence[str]) -> list[bool]:
+def _frontier_mask(
+    points: Sequence[VariantPoint],
+    axes: Sequence[str],
+    cost_units: Mapping[str, Decimal],
+) -> list[bool]:
     on = [True] * len(points)
     for index, point in enumerate(points):
         for other_index, other in enumerate(points):
             if index == other_index:
                 continue
-            if dominates(other, point, axes):
+            if _dominates(other, point, axes, cost_units):
                 on[index] = False
                 break
     return on
@@ -698,6 +721,7 @@ def _closest_map(
     points: Sequence[VariantPoint],
     axes: Sequence[str],
     on_frontier: Sequence[bool],
+    cost_units: Mapping[str, Decimal],
 ) -> dict[str, str]:
     if all(on_frontier):
         return {}
@@ -706,7 +730,7 @@ def _closest_map(
     for index, point in enumerate(points):
         if on_frontier[index]:
             continue
-        closest[point.name] = _closest_name(index, points, axes, coordinates)
+        closest[point.name] = _closest_name(index, points, axes, coordinates, cost_units)
     return closest
 
 
@@ -715,6 +739,7 @@ def _closest_name(
     points: Sequence[VariantPoint],
     axes: Sequence[str],
     coordinates: Sequence[tuple[Fraction, ...]],
+    cost_units: Mapping[str, Decimal],
 ) -> str:
     """Closest dominator by exact squared distance, with name breaking ties."""
     point = points[index]
@@ -722,7 +747,7 @@ def _closest_name(
     for other_index, other in enumerate(points):
         if other_index == index:
             continue
-        if not dominates(other, point, axes):
+        if not _dominates(other, point, axes, cost_units):
             continue
         distance = sum(
             (
