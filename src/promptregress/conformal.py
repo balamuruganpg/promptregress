@@ -44,7 +44,12 @@ from dataclasses import dataclass
 from decimal import ROUND_CEILING, Context, Decimal
 from fractions import Fraction
 
-from promptregress._numeric import decimal_spelling, exact_decimal_number, is_finite_number
+from promptregress._numeric import (
+    aligned_decimals,
+    decimal_spelling,
+    exact_decimal_number,
+    is_finite_number,
+)
 from promptregress.gate import _fmt_precise
 
 _Number = float | Decimal
@@ -207,8 +212,11 @@ def _fail_threshold(fail_scores: list[_Number], alpha: _Number) -> _Number:
     rank = _split_conformal_rank(n, alpha)
     if rank > n:
         return math.inf
-    ordered = sorted(fail_scores, key=decimal_spelling)
-    return ordered[rank - 1]
+    # Equal scores, including a float and Decimal.from_float of that float,
+    # share one rank. The original value at that rank is the threshold.
+    keys = aligned_decimals(fail_scores)
+    order = sorted(range(n), key=lambda index: (keys[index], index))
+    return fail_scores[order[rank - 1]]
 
 
 def _split_conformal_rank(n: int, alpha: _Number) -> int:
@@ -308,9 +316,10 @@ def _predict_threshold(value: _Number) -> _Number:
 
 
 def _passes_cut(score: _Number, threshold: _Number) -> bool:
-    if isinstance(score, Decimal) or isinstance(threshold, Decimal):
-        return decimal_spelling(score) >= decimal_spelling(threshold)
-    return score >= threshold
+    if isinstance(score, float) and isinstance(threshold, float):
+        return score >= threshold
+    left, right = aligned_decimals((score, threshold))
+    return left >= right
 
 
 def _fmt_threshold(value: _Number) -> str:

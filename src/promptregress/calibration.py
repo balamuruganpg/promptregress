@@ -38,6 +38,7 @@ from statistics import mean
 from typing import TypeVar
 
 from promptregress._numeric import (
+    aligned_decimals,
     decimal_from_json_number,
     decimal_spelling,
     exact_decimal_number,
@@ -174,7 +175,8 @@ def pearson(left: Sequence[float | Decimal], right: Sequence[float | Decimal]) -
 
 
 def _centered_units(values: Sequence[float | Decimal]) -> list[int]:
-    ratios = [decimal_spelling(_calibration_number(value)).as_integer_ratio() for value in values]
+    prepared = [_calibration_number(value) for value in values]
+    ratios = [value.as_integer_ratio() for value in aligned_decimals(prepared)]
     denominator = math.lcm(*(divisor for _, divisor in ratios))
     units = [numerator * (denominator // divisor) for numerator, divisor in ratios]
     total = sum(units)
@@ -192,13 +194,12 @@ def _mean_absolute_error(
     left: Sequence[float | Decimal], right: Sequence[float | Decimal]
 ) -> float | Decimal:
     # Use the same numbers as the published rows, regardless of input spelling.
-    total = sum(
-        (
-            abs(Fraction(decimal_spelling(a)) - Fraction(decimal_spelling(b)))
-            for a, b in zip(left, right, strict=True)
-        ),
-        Fraction(),
-    )
+    # A float and Decimal.from_float of that float are one number, so they
+    # contribute nothing. Decimal(str(x)) stays on its own spelling.
+    total = Fraction()
+    for left_score, right_score in zip(left, right, strict=True):
+        left_unit, right_unit = aligned_decimals((left_score, right_score))
+        total += abs(Fraction(left_unit) - Fraction(right_unit))
     average = total / len(left)
     try:
         return exact_decimal_number(average)
@@ -642,7 +643,7 @@ def judge_agreement_for_run(result: RunResult, side: str) -> JudgeAgreement | No
 
 
 def _average_ranks(values: Sequence[float | Decimal]) -> list[float]:
-    decimals = [decimal_spelling(_calibration_number(value)) for value in values]
+    decimals = aligned_decimals([_calibration_number(value) for value in values])
     order = sorted(range(len(values)), key=lambda index: (decimals[index], index))
     ranks = [0.0] * len(values)
     start = 0
@@ -702,9 +703,12 @@ def _threshold(value: float | Decimal) -> float | Decimal:
 
 
 def _passes_cut(score: float | Decimal, cut: float | Decimal) -> bool:
-    if isinstance(score, (int, Decimal)) or isinstance(cut, Decimal):
-        return decimal_spelling(score) >= decimal_spelling(cut)
-    return score >= cut
+    prepared_score = _calibration_number(score) if isinstance(score, float) else score
+    prepared_cut = _calibration_number(cut) if isinstance(cut, float) else cut
+    if isinstance(prepared_score, float) and isinstance(prepared_cut, float):
+        return prepared_score >= prepared_cut
+    left, right = aligned_decimals((prepared_score, prepared_cut))
+    return left >= right
 
 
 def _confusion(judge_bin: Sequence[int], human_bin: Sequence[int]) -> tuple[int, int, int, int]:

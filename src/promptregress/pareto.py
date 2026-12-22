@@ -64,7 +64,12 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from promptregress._numeric import format_fraction, mean_latency_numbers, uses_decimal_spelling
+from promptregress._numeric import (
+    aligned_decimals,
+    format_fraction,
+    mean_latency_numbers,
+    uses_decimal_spelling,
+)
 from promptregress.history import is_history_record
 from promptregress.irt import run_from_dict
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
@@ -193,9 +198,14 @@ def dominates(winner: VariantPoint, loser: VariantPoint, axes: Sequence[str]) ->
     if not axes:
         raise ValueError("dominates needs at least one axis")
     strict = False
+    left: float | Decimal | Fraction
+    right: float | Decimal | Fraction
     for axis in axes:
-        left = _axis_value(winner, axis)
-        right = _axis_value(loser, axis)
+        if axis == _AXIS_COST:
+            left, right = _aligned_costs(winner, loser)
+        else:
+            left = _axis_value(winner, axis)
+            right = _axis_value(loser, axis)
         at_least, better = _at_least_as_good(left, right, maximize=(axis == _AXIS_SCORE))
         if not at_least:
             return False
@@ -727,15 +737,37 @@ def _scaled_coordinates(
 ) -> list[tuple[Fraction, ...]]:
     # Work in rational units so spans and squared distances remain exact.
     # Reflecting a minimized axis leaves the squared distance the same.
+    # Costs share one spelling across the frontier, so a float and
+    # Decimal.from_float of that float do not open a fake distance.
     columns: list[list[Fraction]] = []
+    aligned_costs = (
+        aligned_decimals([_required_cost(point) for point in points])
+        if _AXIS_COST in axes
+        else None
+    )
     for axis in axes:
-        values = [_axis_value(point, axis) for point in points]
+        values = (
+            aligned_costs if axis == _AXIS_COST else [_axis_value(point, axis) for point in points]
+        )
+        assert values is not None
         low, high = min(values), max(values)
         if low != high:
             origin = Fraction(low)
             span = Fraction(high) - origin
             columns.append([(Fraction(value) - origin) / span for value in values])
     return list(zip(*columns, strict=True))
+
+
+def _required_cost(point: VariantPoint) -> float | Decimal:
+    if point.cost is None:
+        raise ValueError(f"variant {point.name!r}: missing cost")
+    return point.cost
+
+
+def _aligned_costs(winner: VariantPoint, loser: VariantPoint) -> tuple[Decimal, Decimal]:
+    """Cost units in which ``Decimal.from_float(x)`` ties the float ``x``."""
+    left, right = aligned_decimals((_required_cost(winner), _required_cost(loser)))
+    return left, right
 
 
 def _axis_value(point: VariantPoint, axis: str) -> float | Decimal | Fraction:

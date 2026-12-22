@@ -40,6 +40,49 @@ def decimal_spelling(value: int | float | Decimal) -> Decimal:
     return Decimal(str(value)) if isinstance(value, float) else Decimal(value)
 
 
+def binary_gap_float(value: int | float | Decimal) -> float | None:
+    """Return ``x`` when ``value`` is ``Decimal.from_float(x)`` and ``str(x)`` differs.
+
+    ``Decimal.from_float(x)`` is the same number as ``x``. Its shortest spelling
+    is a different rational, so reading both through :func:`decimal_spelling`
+    invents a gap. Other decimals, including ``Decimal(str(x))`` and values
+    finer than binary64, return ``None``.
+    """
+    if not isinstance(value, Decimal):
+        return None
+    try:
+        as_float = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(as_float):
+        return None
+    if value == Decimal.from_float(as_float) and value != Decimal(str(as_float)):
+        return as_float
+    return None
+
+
+def aligned_decimals(values: Sequence[int | float | Decimal]) -> list[Decimal]:
+    """Compare one group without splitting a float from ``Decimal.from_float``.
+
+    Shortest spellings stay in force, so ``0.1`` matches ``Decimal("0.1")`` and
+    ``Decimal(str(x))`` stays distinct from ``Decimal.from_float(x)``. A float
+    moves onto ``Decimal.from_float`` only when that exact decimal is also in
+    the group. Other floats keep :func:`decimal_spelling`.
+    """
+    if any(uses_decimal_spelling(value) for value in values):
+        return [decimal_spelling(value) for value in values]
+    gaps = {gap for value in values if (gap := binary_gap_float(value)) is not None}
+    if not gaps:
+        return [decimal_spelling(value) for value in values]
+    aligned: list[Decimal] = []
+    for value in values:
+        if isinstance(value, float) and value in gaps:
+            aligned.append(Decimal.from_float(value))
+        else:
+            aligned.append(decimal_spelling(value))
+    return aligned
+
+
 def needs_decimal_score_units(value: int | float | Decimal) -> bool:
     """True when a score is a Decimal that is not an exact binary64 value.
 

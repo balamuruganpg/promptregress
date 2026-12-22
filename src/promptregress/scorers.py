@@ -42,6 +42,7 @@ from typing import Any, Literal, cast, overload
 
 from promptregress._numeric import (
     RadicalSum,
+    binary_gap_float,
     cosine_products,
     decimal_from_json_number,
     decimal_spelling,
@@ -321,6 +322,13 @@ def _score_assertions(
 
 
 def _score_fraction(value: _Score) -> Fraction:
+    # Decimal.from_float(x) is x. Its fraction is the float's shortest spelling,
+    # the same rational _score_fraction already uses for that float. A decimal
+    # finer than binary64 keeps its own digits.
+    if isinstance(value, Decimal):
+        gap = binary_gap_float(value)
+        if gap is not None:
+            return Fraction(str(gap))
     return Fraction(str(value)) if isinstance(value, float) else Fraction(value)
 
 
