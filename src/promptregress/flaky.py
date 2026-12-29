@@ -34,6 +34,7 @@ from pathlib import Path
 from statistics import pvariance
 
 from promptregress._numeric import (
+    mean_latency_number,
     score_fractions,
     sqrt_ratio,
     unit_decimal,
@@ -144,11 +145,19 @@ def format_flaky(report: FlakyReport) -> str:
     if not report.enough:
         return report.message + "\n"
     header = ("case", "runs", "flips", "flip_rate", "mean", "sd", "min", "max", "note")
+    means = [_text_mean(case) for case in report.cases]
     score_places = _distinct_column_places(
-        [value for case in report.cases for value in (case.mean, case.minimum, case.maximum)]
+        [
+            value
+            for case, mean in zip(report.cases, means, strict=True)
+            for value in (mean, case.minimum, case.maximum)
+        ]
     )
     sd_places = _distinct_column_places([case.sd for case in report.cases])
-    body = [_case_cells(case, score_places, sd_places) for case in report.cases]
+    body = [
+        _case_cells(case, mean, score_places, sd_places)
+        for case, mean in zip(report.cases, means, strict=True)
+    ]
     widths = [len(column) for column in header]
     for row in body:
         for index, cell in enumerate(row):
@@ -315,7 +324,24 @@ def _sort_key(case: FlakyCase) -> tuple[bool, float, float, str]:
     return (False, -case.flip_rate, -case.sd, case.case_id)
 
 
-def _case_cells(case: FlakyCase, score_places: int, sd_places: int) -> tuple[str, ...]:
+def _text_mean(case: FlakyCase) -> float | Decimal:
+    """The case mean in the same units as its min and max.
+
+    ``mean`` is a float. When the scores are decimals, the float of
+    ``Decimal("0.1")`` is a different number from that decimal, and the column
+    would add digits until the float printed outside its own min and max.
+    The text uses the exact mean of the stored scores instead: a decimal when
+    it is not an exact float. JSON keeps the float ``mean``.
+    """
+    if not case.scores or not any(isinstance(score, Decimal) for score in case.scores):
+        return case.mean
+    exact = sum(map(Fraction, case.scores), Fraction()) / len(case.scores)
+    return mean_latency_number(exact, exact_float_value=True)
+
+
+def _case_cells(
+    case: FlakyCase, mean: float | Decimal, score_places: int, sd_places: int
+) -> tuple[str, ...]:
     if case.flip_count is None or case.flip_rate is None:
         flips = "-"
         rate = "-"
@@ -327,7 +353,7 @@ def _case_cells(case: FlakyCase, score_places: int, sd_places: int) -> tuple[str
         str(case.n_runs),
         flips,
         rate,
-        _fmt_at(case.mean, score_places),
+        _fmt_at(mean, score_places),
         _fmt_at(case.sd, sd_places),
         _fmt_at(case.minimum, score_places),
         _fmt_at(case.maximum, score_places),

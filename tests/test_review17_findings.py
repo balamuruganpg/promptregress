@@ -80,8 +80,15 @@ def test_provider_config_strips_env_whitespace(monkeypatch: pytest.MonkeyPatch) 
     anthropic = AnthropicProvider()
     assert anthropic.api_key == "anth-key"
 
-    blank = OpenAICompatibleProvider(api_key="k", base_url="  \n", model="m")
+    # A whitespace-only base URL is empty. An explicit one is rejected at
+    # construction; one from the environment fails check_config (round 68).
+    with pytest.raises(ValueError, match="base_url must be a non-empty URL"):
+        OpenAICompatibleProvider(api_key="k", base_url="  \n", model="m")
+    monkeypatch.setenv("PROMPTREGRESS_BASE_URL", "  \n")
+    blank = OpenAICompatibleProvider(api_key="k", model="m")
     assert blank.base_url == ""
+    with pytest.raises(ValueError, match="base_url must be a non-empty URL"):
+        blank.check_config()
 
 
 def test_junit_clamps_negative_latency_time_to_zero() -> None:

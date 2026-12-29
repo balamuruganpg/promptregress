@@ -262,8 +262,10 @@ def test_cluster_failures_rejects_bad_inputs_and_zero_terms() -> None:
 
 
 def test_compare_cluster_failures_section(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # compare appends history under the working directory; keep it out of the repo.
+    monkeypatch.chdir(tmp_path)
     suite = tmp_path / "suite.json"
     suite.write_text(
         json.dumps(

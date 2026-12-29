@@ -14,7 +14,7 @@ from promptregress._numeric import (
     binary_units,
     fraction_to_float,
     linear_percentile,
-    score_fractions,
+    paired_score_fractions,
 )
 from promptregress.calibration import judge_agreement_for_run
 from promptregress.models import (
@@ -246,8 +246,10 @@ def compare_runs(
     the diffs or the gate.
 
     Statistics use exact differences of the original scores after applying
-    the tie band. Rows store the difference rounded to a float. An out-of-range
-    result in score units, including a row's difference, is signed infinity.
+    the tie band. Every case is read in one set of score units chosen from
+    all the scores in both runs, so equal cases get equal differences. Rows
+    store the difference rounded to a float. An out-of-range result in score
+    units, including a row's difference, is signed infinity.
     """
     if ci_method not in _CI_METHODS:
         raise ValueError("ci_method must be 'percentile' or 'bca'")
@@ -263,11 +265,16 @@ def compare_runs(
         )
     rows: list[PairedRow] = []
     diffs: list[Fraction] = []
-    for result in baseline.results:
-        other = candidate_map[result.case_id]
+    pairs = [(result, candidate_map[result.case_id]) for result in baseline.results]
+    for result, other in pairs:
         if not math.isfinite(result.score) or not math.isfinite(other.score):
             raise ValueError("diffs must be finite")
-        base_score, cand_score = score_fractions((result.score, other.score))
+    # One score alignment for the whole comparison, as the matrix uses. Per
+    # pair, a float beside a decimal nearer its shortest spelling reads as that
+    # spelling while Decimal.from_float of the same float does not, so equal
+    # cases in one comparison could get opposite outcomes.
+    score_units = paired_score_fractions([(result.score, other.score) for result, other in pairs])
+    for (result, other), (base_score, cand_score) in zip(pairs, score_units, strict=True):
         raw_diff = cand_score - base_score
         if abs(raw_diff) <= _TIE_EPS:
             raw_diff = Fraction()

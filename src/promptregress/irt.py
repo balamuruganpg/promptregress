@@ -42,13 +42,13 @@ from pathlib import Path
 from typing import Any, Literal, overload
 
 from promptregress._numeric import (
+    SpellingGroup,
     decimal_from_json_number,
     decimal_spelling,
     is_finite_number,
-    unit_decimal,
     uses_decimal_spelling,
 )
-from promptregress.gate import _column_places, _fmt_at
+from promptregress.gate import _column_places, _fmt_at, _fmt_pair
 from promptregress.loading import _JSONFloat as _ReportFloat
 from promptregress.loading import loads_strict_json, strip_utf8_bom_text
 from promptregress.models import CaseResult, CostEstimate, RunResult
@@ -243,9 +243,10 @@ def response_matrix(
             if not is_finite_number(value):
                 raise ValueError(f"Non-finite score for {run.config_name} case {case_id}")
             if value < 0.0 or value > 1.0:
-                notes.append(
-                    f"Clipped {run.config_name} case {case_id} from {value:.6f} into [0, 1]."
-                )
+                # Print the clipped value against the bound it crossed, with
+                # the digits that keep it outside [0, 1] and off signed zero.
+                shown, _bound = _fmt_pair(value, 1.0 if value > 1.0 else 0.0)
+                notes.append(f"Clipped {run.config_name} case {case_id} from {shown} into [0, 1].")
                 value = min(1.0, max(0.0, value))
             row.append(value)
         base = run.config_name
@@ -569,6 +570,7 @@ def _checked_matrix(
     # such as Decimal("0.25") must not spell a different gap float either.
     flat = [value for row in matrix for value in row]
     decimal_units = any(uses_decimal_spelling(value) for value in flat)
+    spelling = SpellingGroup(flat) if decimal_units else None
     width = len(case_ids)
     for row in matrix:
         if len(row) != width:
@@ -579,7 +581,7 @@ def _checked_matrix(
                 raise ValueError("matrix entries must be finite numbers in [0, 1]")
             if not is_finite_number(value) or value < 0.0 or value > 1.0:
                 raise ValueError("matrix entries must be finite numbers in [0, 1]")
-            values.append(unit_decimal(value, flat) if decimal_units else float(value))
+            values.append(spelling.unit(value) if spelling is not None else float(value))
         rows.append(values)
     return rows
 

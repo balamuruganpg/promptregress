@@ -39,6 +39,7 @@ from typing import TypeVar
 
 from promptregress._numeric import (
     aligned_decimals,
+    binary_gap_float,
     decimal_from_json_number,
     decimal_spelling,
     exact_decimal_number,
@@ -176,7 +177,7 @@ def pearson(left: Sequence[float | Decimal], right: Sequence[float | Decimal]) -
 
 def _centered_units(values: Sequence[float | Decimal]) -> list[int]:
     prepared = [_calibration_number(value) for value in values]
-    ratios = [value.as_integer_ratio() for value in aligned_decimals(prepared)]
+    ratios = [value.as_integer_ratio() for value in _calibration_units(prepared)]
     denominator = math.lcm(*(divisor for _, divisor in ratios))
     units = [numerator * (denominator // divisor) for numerator, divisor in ratios]
     total = sum(units)
@@ -190,6 +191,28 @@ def _calibration_number(value: float | Decimal) -> float | Decimal:
     return value
 
 
+def _calibration_units(values: Sequence[float | Decimal]) -> list[Decimal]:
+    """:func:`aligned_decimals`, keeping a large float on its binary value.
+
+    :func:`_calibration_number` reads a float above half the float range as
+    ``Decimal.from_float``, whatever the other rows hold. A group on decimal
+    spellings reads ``Decimal.from_float(x)`` of a short float as ``x``'s
+    spelling, which would put that large operand back on ``Decimal(str(x))``
+    and change its units with the other rows. Smaller values follow the
+    group, so ``Decimal.from_float(0.1)`` stays the same score as ``0.1``.
+    """
+    units = aligned_decimals(values)
+    return [
+        value if isinstance(value, Decimal) and _large_binary(value) else unit
+        for value, unit in zip(values, units, strict=True)
+    ]
+
+
+def _large_binary(value: Decimal) -> bool:
+    gap = binary_gap_float(value)
+    return gap is not None and abs(gap) > sys.float_info.max / 2
+
+
 def _mean_absolute_error(
     left: Sequence[float | Decimal], right: Sequence[float | Decimal]
 ) -> float | Decimal:
@@ -198,7 +221,7 @@ def _mean_absolute_error(
     # contribute nothing. Decimal(str(x)) stays on its own spelling.
     total = Fraction()
     for left_score, right_score in zip(left, right, strict=True):
-        left_unit, right_unit = aligned_decimals((left_score, right_score))
+        left_unit, right_unit = _calibration_units((left_score, right_score))
         total += abs(Fraction(left_unit) - Fraction(right_unit))
     average = total / len(left)
     try:
@@ -643,7 +666,7 @@ def judge_agreement_for_run(result: RunResult, side: str) -> JudgeAgreement | No
 
 
 def _average_ranks(values: Sequence[float | Decimal]) -> list[float]:
-    decimals = aligned_decimals([_calibration_number(value) for value in values])
+    decimals = _calibration_units([_calibration_number(value) for value in values])
     order = sorted(range(len(values)), key=lambda index: (decimals[index], index))
     ranks = [0.0] * len(values)
     start = 0
@@ -707,7 +730,7 @@ def _passes_cut(score: float | Decimal, cut: float | Decimal) -> bool:
     prepared_cut = _calibration_number(cut) if isinstance(cut, float) else cut
     if isinstance(prepared_score, float) and isinstance(prepared_cut, float):
         return prepared_score >= prepared_cut
-    left, right = aligned_decimals((prepared_score, prepared_cut))
+    left, right = _calibration_units((prepared_score, prepared_cut))
     return left >= right
 
 

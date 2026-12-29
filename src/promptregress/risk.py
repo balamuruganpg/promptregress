@@ -56,6 +56,7 @@ from promptregress._numeric import (
     fraction_to_float,
     mean_latency_number,
     needs_decimal_score_units,
+    paired_score_fractions,
     population_sd,
     score_fractions,
 )
@@ -229,7 +230,9 @@ def regression_label(baseline_score: float | Decimal, candidate_score: float | D
     """1 when ``candidate_score < baseline_score``, else 0.
 
     The comparison report's tie band (``1e-12``) is not applied. A tiny
-    drop is a regression here and may be a tie in ``compare``.
+    drop is a regression here and may be a tie in ``compare``. This reads one
+    pair alone; :func:`labeled_cases` reads every pair of a comparison in the
+    one set of score units ``compare`` used.
     """
     _finite(baseline_score, "baseline score")
     _finite(candidate_score, "candidate score")
@@ -247,17 +250,24 @@ def labeled_cases(comparison: Comparison, *, comparison_index: int = 0) -> list[
         raise ValueError("comparison_index must be an integer")
     if comparison_index < 0:
         raise ValueError("comparison_index must be >= 0")
-    rows: list[LabeledCase] = []
-    for baseline, candidate in _pairs(comparison):
-        rows.append(
-            LabeledCase(
-                case_id=baseline.case_id,
-                comparison_index=comparison_index,
-                features=case_features(baseline),
-                label=regression_label(baseline.score, candidate.score),
-            )
+    pairs = _pairs(comparison)
+    features: list[tuple[float | Decimal, ...]] = []
+    for baseline, candidate in pairs:
+        features.append(case_features(baseline))
+        _finite(baseline.score, "baseline score")
+        _finite(candidate.score, "candidate score")
+    # One set of score units for the whole comparison, the units compare
+    # used, so equal cases cannot get opposite labels.
+    units = paired_score_fractions([(base.score, cand.score) for base, cand in pairs])
+    return [
+        LabeledCase(
+            case_id=baseline.case_id,
+            comparison_index=comparison_index,
+            features=row_features,
+            label=1 if cand < base else 0,
         )
-    return rows
+        for (baseline, _), row_features, (base, cand) in zip(pairs, features, units, strict=True)
+    ]
 
 
 def train(

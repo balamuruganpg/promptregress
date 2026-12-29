@@ -123,11 +123,69 @@ def unit_decimal(value: int | float | Decimal, group: Sequence[int | float | Dec
     Short floats use :func:`decimal_spelling`, so ``0.1`` matches
     ``Decimal("0.1")``. A float whose shortest spelling drops digits stays
     on ``Decimal.from_float`` unless :func:`_nearer_short_spelling` says the
-    group is using that shortest spelling. Decimals are kept as written.
+    group is using that shortest spelling. Decimals are kept as written,
+    except ``Decimal.from_float(x)`` of a short float, which reads as ``x``
+    does (see :func:`group_spelling`).
     """
     if isinstance(value, float) and not _nearer_short_spelling(value, group):
         return Decimal.from_float(value)
+    return group_spelling(value)
+
+
+def group_spelling(value: int | float | Decimal) -> Decimal:
+    """:func:`decimal_spelling`, reading ``Decimal.from_float(x)`` as ``x``.
+
+    In a group on decimal spellings a short float such as ``0.1`` or ``1e23``
+    reads as ``Decimal(str(x))``. ``Decimal.from_float(x)`` is the same number
+    as that float, so it reads the same way. Otherwise ``0.1`` would match both
+    ``Decimal("0.1")`` and ``Decimal.from_float(0.1)`` while those two stay
+    apart, and a pass cut, a rank, or an MAE would change with the spelling of
+    one number. A float whose shortest spelling drops digits, such as ``1/3``,
+    keeps ``Decimal.from_float`` distinct from ``Decimal(str(x))``.
+    """
+    gap = binary_gap_float(value)
+    if gap is not None and not spelling_drops_digits(gap):
+        return Decimal(str(gap))
     return decimal_spelling(value)
+
+
+class SpellingGroup:
+    """:func:`unit_decimal` for many values of one group, without rescanning it.
+
+    ``unit(value)`` equals ``unit_decimal(value, group)``. The group is read
+    once: the decimals it contains, and the floats that a decimal in the group
+    keeps on their shortest spelling. Aligning every value of a group is then
+    linear in the group size instead of quadratic.
+    """
+
+    def __init__(self, group: Sequence[int | float | Decimal]) -> None:
+        self._decimals: set[Decimal] = set()
+        self._short: set[float] = set()
+        for other in group:
+            if not isinstance(other, Decimal) or not other.is_finite():
+                continue
+            self._decimals.add(other)
+            try:
+                as_float = float(other)
+            except (OverflowError, ValueError):
+                continue
+            if not spelling_drops_digits(as_float):
+                continue
+            exact = Decimal.from_float(as_float)
+            short = Decimal(str(as_float))
+            if abs(other - short) < abs(other - exact):
+                self._short.add(as_float)
+
+    def unit(self, value: int | float | Decimal) -> Decimal:
+        """Decimal units for ``value``, as :func:`unit_decimal` chooses them."""
+        if isinstance(value, float) and spelling_drops_digits(value):
+            exact = Decimal.from_float(value)
+            if exact in self._decimals or value not in self._short:
+                return exact
+        return group_spelling(value)
+
+    def units(self, values: Sequence[int | float | Decimal]) -> list[Decimal]:
+        return [self.unit(value) for value in values]
 
 
 def aligned_decimals(values: Sequence[int | float | Decimal]) -> list[Decimal]:
@@ -140,7 +198,7 @@ def aligned_decimals(values: Sequence[int | float | Decimal]) -> list[Decimal]:
     :func:`decimal_spelling`.
     """
     if any(uses_decimal_spelling(value) for value in values):
-        return [unit_decimal(value, values) for value in values]
+        return SpellingGroup(values).units(values)
     gaps = {gap for value in values if (gap := binary_gap_float(value)) is not None}
     if not gaps:
         return [decimal_spelling(value) for value in values]
@@ -216,8 +274,30 @@ def score_fractions(
     if decimal_units is None:
         decimal_units = any(uses_decimal_spelling(value) for value in context)
     if decimal_units:
-        return [Fraction(unit_decimal(value, context)) for value in values]
+        return [Fraction(unit) for unit in SpellingGroup(context).units(values)]
     return [Fraction(value) for value in values]
+
+
+def paired_score_fractions(
+    pairs: Sequence[tuple[float | Decimal, float | Decimal]],
+) -> list[tuple[Fraction, Fraction]]:
+    """Read every pair of one comparison in one set of score units.
+
+    Aligning each pair alone lets a third score change a float's units case
+    by case: ``x`` beside a decimal nearer ``Decimal(str(x))`` reads as that
+    spelling, while ``Decimal.from_float(x)`` beside the same decimal stays
+    on the binary value, so two equal cases get different differences. The
+    group is every score in ``pairs``, the rule :func:`score_fractions`
+    applies to one set. A single pair keeps its pairwise units.
+    """
+    group = [value for pair in pairs for value in pair]
+    decimal_units = any(uses_decimal_spelling(value) for value in group)
+    if not decimal_units:
+        return [(Fraction(left), Fraction(right)) for left, right in pairs]
+    spelling = SpellingGroup(group)
+    return [
+        (Fraction(spelling.unit(left)), Fraction(spelling.unit(right))) for left, right in pairs
+    ]
 
 
 def fraction_to_float(value: Fraction) -> float:

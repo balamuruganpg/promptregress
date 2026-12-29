@@ -20,6 +20,8 @@ Text prints the exact mean when that float's six-decimal rendering disagrees
 with it, and adds decimals when six places would hide a difference between
 rows. Cost text prints the exact amount when its eight-decimal float
 rendering disagrees, adding decimals until distinct costs stay distinct.
+Text and JSON print each cost in the units the frontier compared, so a float
+and ``Decimal.from_float`` of it print as one cost.
 An empty run contributes score 0 and latency 0, which is what
 that aggregate already reports. A cache hit's 0 ms is a real latency, not a
 missing one.
@@ -132,7 +134,13 @@ class VariantPoint:
 
 @dataclass(frozen=True)
 class ParetoRow:
-    """One variant in display order."""
+    """One variant in display order.
+
+    ``cost_unit`` is the cost in the units the frontier compared. A float and
+    ``Decimal.from_float`` of it share one unit, so text and JSON print them
+    as one cost. ``None`` on a hand-built row falls back to ``exact_cost``,
+    then to the shortest spelling of ``cost``.
+    """
 
     name: str
     score: float
@@ -143,6 +151,7 @@ class ParetoRow:
     exact_cost: Decimal | None = None
     exact_latency_ms: Fraction | None = None
     exact_score: Fraction | None = None
+    cost_unit: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -189,8 +198,19 @@ def pareto_frontier(points: Sequence[VariantPoint]) -> ParetoReport:
         (point for index, point in enumerate(cleaned) if not on_frontier[index]),
         key=lambda point: (closest[point.name], *_order_key(point, axes, cost_units)),
     )
-    rows = tuple(_row(point, on=True, dominated_by=None) for point in frontier) + tuple(
-        _row(point, on=False, dominated_by=closest[point.name]) for point in dominated
+    # Rows carry the same cost units, so the printed cost column agrees with
+    # the frontier and dominated_by columns beside it.
+    rows = tuple(
+        _row(point, on=True, dominated_by=None, cost_unit=cost_units.get(point.name))
+        for point in frontier
+    ) + tuple(
+        _row(
+            point,
+            on=False,
+            dominated_by=closest[point.name],
+            cost_unit=cost_units.get(point.name),
+        )
+        for point in dominated
     )
     return ParetoReport(axes=axes, omitted=omitted, rows=rows)
 
@@ -407,7 +427,7 @@ def _variant_dict(
     return {
         "name": strip_unpaired_surrogates(row.name),
         "score": score,
-        "cost": row.exact_cost if exact_costs and row.exact_cost is not None else row.cost,
+        "cost": _json_cost(row) if exact_costs else row.cost,
         "latency_ms": latency,
         "on_frontier": row.on_frontier,
         "dominated_by": dominated,
@@ -432,16 +452,32 @@ def _format_score(row: ParetoRow, places: int) -> str:
 def _format_cost(row: ParetoRow, places: int | None) -> str:
     """Cost at ``places`` decimals, using the exact amount when it disagrees.
 
-    JSON keeps the stored cost. Eight decimals stay when they already show
-    each exact cost; more places are used when those strings would collide
-    or round a nonzero cost to zero.
+    The text and JSON both use the cost in the frontier's units (see
+    :func:`_json_cost`). Eight decimals stay when they already show each
+    exact cost; more places are used when those strings would collide or
+    round a nonzero cost to zero.
     """
     cost = row.cost
     if cost is None:
         return "-"
     if places is None:
-        return str(row.exact_cost if row.exact_cost is not None else cost)
+        return str(_json_cost(row))
     return format_fraction(_cost_identity(row), places)
+
+
+def _json_cost(row: ParetoRow) -> float | Decimal | None:
+    """The published cost: the exact amount, in the units the frontier compared.
+
+    A float the frontier read as ``Decimal.from_float`` publishes that decimal,
+    so it prints as the same number as an equal exact cost. Other floats keep
+    their stored value.
+    """
+    if row.exact_cost is not None:
+        return row.exact_cost
+    unit = row.cost_unit
+    if isinstance(row.cost, float) and unit is not None and unit != Decimal(str(row.cost)):
+        return unit
+    return row.cost
 
 
 def _format_latency(row: ParetoRow, places: int) -> str:
@@ -572,6 +608,8 @@ def _has_latency(row: ParetoRow) -> bool:
 
 
 def _cost_identity(row: ParetoRow) -> Fraction:
+    if row.cost_unit is not None:
+        return Fraction(row.cost_unit)
     exact = row.exact_cost
     if exact is not None:
         return Fraction(exact)
@@ -606,7 +644,13 @@ def _latency_matches(row: ParetoRow, text: str) -> bool:
     return float(text) == latency
 
 
-def _row(point: VariantPoint, *, on: bool, dominated_by: str | None) -> ParetoRow:
+def _row(
+    point: VariantPoint,
+    *,
+    on: bool,
+    dominated_by: str | None,
+    cost_unit: Decimal | None = None,
+) -> ParetoRow:
     cost = point.cost
     if isinstance(cost, Decimal) and math.isfinite(float(cost)):
         cost = float(cost)
@@ -620,6 +664,7 @@ def _row(point: VariantPoint, *, on: bool, dominated_by: str | None) -> ParetoRo
         exact_cost=point.cost if isinstance(point.cost, Decimal) else None,
         exact_latency_ms=point.exact_latency_ms,
         exact_score=point.exact_score,
+        cost_unit=cost_unit,
     )
 
 

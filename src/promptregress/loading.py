@@ -685,22 +685,30 @@ def _load_csv(path: Path) -> Suite:
     # treat ``\\`` as an escape: a quoted Windows directory path ending in
     # ``\\`` would keep a later chunk BOM on the next row's id.
     text = _read_text(path, backslash_escapes=False, newline="")
-    reader = csv.DictReader(io.StringIO(text, newline=""))
-    fieldnames = reader.fieldnames
-    if fieldnames is None:
-        raise SuiteError(f"CSV suite {path} is missing a header row")
-    _reject_duplicate_csv_columns(path, fieldnames)
-    fields = {(name or "").strip() for name in fieldnames}
-    missing = {"id", "input", "reference"} - fields
-    if missing:
-        missing_list = ", ".join(sorted(missing))
+    # strict: a quoted field still open at the end of the file is an error.
+    # The lenient reader folds every later record into that field, so a
+    # truncated file would load as a smaller suite with a rewritten reference.
+    reader = csv.DictReader(io.StringIO(text, newline=""), strict=True)
+    try:
+        fieldnames = reader.fieldnames
+        if fieldnames is None:
+            raise SuiteError(f"CSV suite {path} is missing a header row")
+        _reject_duplicate_csv_columns(path, fieldnames)
+        fields = {(name or "").strip() for name in fieldnames}
+        missing = {"id", "input", "reference"} - fields
+        if missing:
+            missing_list = ", ".join(sorted(missing))
+            raise SuiteError(
+                f"CSV suite {path} must have columns id, input, reference; missing {missing_list}"
+            )
+        cases: list[Case] = []
+        for index, row in enumerate(reader, start=1):
+            normalized = {(key or "").strip(): value for key, value in row.items()}
+            cases.append(_case_from_csv_row(normalized, index, source_line=reader.line_num))
+    except csv.Error as exc:
         raise SuiteError(
-            f"CSV suite {path} must have columns id, input, reference; missing {missing_list}"
-        )
-    cases: list[Case] = []
-    for index, row in enumerate(reader, start=1):
-        normalized = {(key or "").strip(): value for key, value in row.items()}
-        cases.append(_case_from_csv_row(normalized, index, source_line=reader.line_num))
+            f"CSV suite {path} is malformed near line {reader.line_num}: {exc}"
+        ) from exc
     return _finish(path.stem, "", cases)
 
 
@@ -733,7 +741,9 @@ def _case_from_csv_row(
     question = row.get("input") or ""
     reference = row.get("reference")
     if reference is None:
-        reference = ""
+        # A row that stops before the reference cell. An explicit empty cell
+        # (``c1,q1,``) is an empty reference.
+        raise SuiteError(f"CSV row {index} ({case_id}) is missing reference")
     assertion = AssertionSpec(kind="exact_match", value=reference)
     return Case(
         id=case_id,

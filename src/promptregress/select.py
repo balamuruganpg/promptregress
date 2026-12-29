@@ -27,7 +27,8 @@ Let ``n`` be the number of observations.
   ``0`` when there are no such rows. Gains do not cancel a drop. The mean
   uses exact arithmetic before reporting and ranking. ``compare`` stores a
   difference inside ``1e-12`` as ``diff`` 0. This formula reads the stored
-  scores, so a smaller difference still counts.
+  scores, so a smaller difference still counts. Each comparison's scores are
+  read in one set of units, the same units ``compare`` used for it.
 - ``priority = (flip_rate + variance_component + mean_drop) / 3``. The
   priority is not clamped.
 
@@ -71,7 +72,7 @@ from typing import Any
 
 import yaml
 
-from promptregress._numeric import score_fractions
+from promptregress._numeric import paired_score_fractions, score_fractions
 from promptregress.gate import _distinct_column_places, _fmt_at
 from promptregress.junit_xml import atomic_write_text, strip_unpaired_surrogates
 from promptregress.loading import (
@@ -397,6 +398,8 @@ class _Observation:
     baseline_score: float | Decimal
     candidate_score: float | Decimal
     flipped: bool
+    # baseline minus candidate, in the score units of the whole comparison.
+    drop: Fraction
 
 
 def _observations(
@@ -409,6 +412,7 @@ def _observations(
         if isinstance(rows, (str, bytes)) or not isinstance(rows, Sequence):
             raise ValueError(f"comparison {index} per_case must be a sequence of paired rows")
         seen: set[str] = set()
+        checked: list[tuple[str, float | Decimal, float | Decimal, bool]] = []
         for row in rows:
             if not isinstance(row, PairedRow):
                 raise ValueError(f"comparison {index} per_case must be paired rows")
@@ -418,12 +422,27 @@ def _observations(
             if case_id in seen:
                 raise ValueError(f"comparison {index} repeats case id {case_id!r}")
             seen.add(case_id)
-            grouped.setdefault(case_id, []).append(_observation(index, row))
+            checked.append((case_id, *_observation_fields(index, row)))
+        # compare reads every case of one comparison in one set of score units.
+        units = paired_score_fractions([(base, cand) for _, base, cand, _ in checked])
+        for (case_id, base, cand, flipped), (base_unit, cand_unit) in zip(
+            checked, units, strict=True
+        ):
+            grouped.setdefault(case_id, []).append(
+                _Observation(
+                    baseline_score=base,
+                    candidate_score=cand,
+                    flipped=flipped,
+                    drop=base_unit - cand_unit,
+                )
+            )
     ignored = tuple(sorted(set(grouped) - suite_ids))
     return {case_id: tuple(rows) for case_id, rows in grouped.items()}, ignored
 
 
-def _observation(index: int, row: PairedRow) -> _Observation:
+def _observation_fields(
+    index: int, row: PairedRow
+) -> tuple[float | Decimal, float | Decimal, bool]:
     baseline_score = _finite(
         row.baseline_score, f"comparison {index} case {row.case_id!r} baseline score"
     )
@@ -433,11 +452,7 @@ def _observation(index: int, row: PairedRow) -> _Observation:
     )
     if not isinstance(row.baseline_passed, bool) or not isinstance(row.candidate_passed, bool):
         raise ValueError(f"comparison {index} case {row.case_id!r} passed flags must be booleans")
-    return _Observation(
-        baseline_score=baseline_score,
-        candidate_score=candidate_score,
-        flipped=row.baseline_passed and not row.candidate_passed,
-    )
+    return baseline_score, candidate_score, row.baseline_passed and not row.candidate_passed
 
 
 def _finite(value: object, label: str) -> float | Decimal:
@@ -472,13 +487,12 @@ def _priority_for(
         return item, None
     n_flips = sum(1 for row in rows if row.flipped)
     flip_rate = Fraction(n_flips, len(rows))
-    pairs = [score_fractions((row.baseline_score, row.candidate_score)) for row in rows]
     candidate_scores = score_fractions([row.candidate_score for row in rows])
     variance = pvariance(candidate_scores)
     variance_component = variance / Fraction(VARIANCE_SCALE)
     reported_variance = _priority_float(variance, case_id, "candidate_variance")
     reported_component = _priority_float(variance_component, case_id, "variance_component")
-    drops = [base - cand for base, cand in pairs if cand < base]
+    drops = [row.drop for row in rows if row.drop > 0]
     mean_drop = sum(drops, Fraction()) / len(drops) if drops else Fraction()
     reported_drop = _priority_float(mean_drop, case_id, "mean_drop")
     priority = (flip_rate + variance_component + mean_drop) / 3

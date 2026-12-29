@@ -128,14 +128,14 @@ runs:
             path = Path(value)
             if path.is_file() and path.suffix.lower() in {".yaml", ".yml"}:
                 try:
-                    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+                    loaded = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
                 except yaml.YAMLError as exc:
                     fail(f"{value} is not valid YAML: {exc}")
                 if not isinstance(loaded, dict) or not isinstance(loaded.get("template"), str):
                     fail(f"{value} must be a mapping with a string template")
                 return loaded
             if path.is_file():
-                return {"template": path.read_text(encoding="utf-8")}
+                return {"template": path.read_text(encoding="utf-8-sig")}
             return {"template": value}
 
         def pick(baseline: dict, candidate: dict, key: str, fallback: str) -> str:
@@ -162,7 +162,7 @@ runs:
                 return ""
             path = Path(raw)
             if path.is_file():
-                return path.read_text(encoding="utf-8")
+                return path.read_text(encoding="utf-8-sig")
             return raw
 
         baseline = load_config(os.environ["BASELINE_CONFIG"])

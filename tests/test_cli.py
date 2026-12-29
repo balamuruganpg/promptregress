@@ -105,8 +105,10 @@ def test_init_writes_a_loadable_suite(tmp_path: Path) -> None:
 
 
 def test_run_echo_writes_a_passing_report(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # run appends history under the working directory; keep it out of the repo.
+    monkeypatch.chdir(tmp_path)
     suite = _suite(tmp_path / "suite.json")
     out = tmp_path / "echo.json"
     code = main(
@@ -148,7 +150,11 @@ def test_run_missing_suite_exits_2(tmp_path: Path) -> None:
     assert code == 2
 
 
-def test_compare_exit_codes_and_reports(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_compare_exit_codes_and_reports(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # compare appends history under the working directory; keep it out of the repo.
+    monkeypatch.chdir(tmp_path)
     suite = _suite(tmp_path / "suite.json")
     report_json = tmp_path / "cmp.json"
     report_md = tmp_path / "cmp.md"
@@ -208,7 +214,9 @@ def test_compare_exit_codes_and_reports(tmp_path: Path, capsys: pytest.CaptureFi
     assert "skipped" not in captured.err
 
 
-def test_compare_ci_method_bca(tmp_path: Path) -> None:
+def test_compare_ci_method_bca(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # compare appends history under the working directory; keep it out of the repo.
+    monkeypatch.chdir(tmp_path)
     suite = _suite(tmp_path / "suite.json")
     code = main(
         [

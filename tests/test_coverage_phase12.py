@@ -357,7 +357,10 @@ def test_suite_loader_rejects_the_remaining_shapes(tmp_path: Path) -> None:
         load_suite(write("empty.csv", ""))
     with pytest.raises(SuiteError, match="missing id"):
         load_suite(write("id.csv", "id,input,reference\n,hi,hi\n"))
-    short = load_suite(write("short.csv", "id,input,reference\na,hello\n"))
+    # A row that stops before the reference cell is malformed (Grok R5 F1).
+    with pytest.raises(SuiteError, match=r"row 1 \(a\) is missing reference"):
+        load_suite(write("short.csv", "id,input,reference\na,hello\n"))
+    short = load_suite(write("empty-ref.csv", "id,input,reference\na,hello,\n"))
     assert short.cases[0].reference == ""
     assert short.cases[0].input == "hello"
     body = {"name": "s", "cases": [{"id": "a", "input": "q"}]}

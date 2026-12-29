@@ -236,7 +236,9 @@ class OpenAICompatibleProvider:
     the constructor argument is ``None``, from ``PROMPTREGRESS_API_KEY``,
     ``PROMPTREGRESS_BASE_URL``, and ``PROMPTREGRESS_MODEL``. The default base
     URL is OpenAI's and the default model is ``gpt-4o-mini``. The same shape
-    works for xAI and for Ollama-style local servers.
+    works for xAI and for Ollama-style local servers. An explicit blank
+    ``model`` or ``base_url`` is a :class:`ValueError`, as for Anthropic's
+    ``model``.
 
     Failed attempts retry with exponential backoff ``backoff_base * 2**attempt``,
     at most 3 attempts. ``timeout`` is passed to ``urlopen``. ``timeout`` must
@@ -265,6 +267,14 @@ class OpenAICompatibleProvider:
             raise ValueError("backoff_base must be a number")
         if not math.isfinite(backoff_base) or backoff_base < 0:
             raise ValueError("backoff_base must be a non-negative finite number")
+        if model is not None and not isinstance(model, str):
+            raise TypeError("model must be a string")
+        if model is not None and model.strip() == "":
+            raise ValueError("model must be a non-empty string")
+        if base_url is not None and not isinstance(base_url, str):
+            raise TypeError("base_url must be a string")
+        if base_url is not None and base_url.strip().rstrip("/") == "":
+            raise ValueError("base_url must be a non-empty URL")
         self._api_key = api_key
         self._base_url = base_url
         self._model = model
@@ -284,6 +294,18 @@ class OpenAICompatibleProvider:
     @property
     def model(self) -> str:
         return _pick(self._model, _ENV_MODEL, _DEFAULT_MODEL)
+
+    def check_config(self) -> None:
+        """Raise :class:`ValueError` when the resolved model or base URL is empty.
+
+        The CLI calls this before scoring, so a blank ``PROMPTREGRESS_MODEL``
+        or ``PROMPTREGRESS_BASE_URL`` is a usage error instead of one failed
+        case per request that leaves a ``compare`` gate green.
+        """
+        if self.model == "":
+            raise ValueError("model must be a non-empty string")
+        if self.base_url == "":
+            raise ValueError("base_url must be a non-empty URL")
 
     def complete(self, prompt: str) -> str:
         return self.complete_detailed(prompt).text
@@ -401,6 +423,16 @@ class AnthropicProvider:
         if self._api_key is not None:
             return self._api_key.strip()
         return os.environ.get(_ENV_ANTHROPIC_KEY, "").strip()
+
+    def check_config(self) -> None:
+        """Raise :class:`ProviderError` when the API key is missing or blank.
+
+        The CLI calls this before scoring, so a missing key is a usage error
+        instead of one failed case per request that leaves a ``compare``
+        gate green.
+        """
+        if self.api_key == "":
+            raise ProviderError("ANTHROPIC_API_KEY is not set")
 
     def complete(self, prompt: str) -> str:
         return self.complete_detailed(prompt).text

@@ -223,6 +223,7 @@ def cluster_failures(
     seed: int = 13,
     n_terms: int = _DEFAULT_TERMS,
     max_iter: int = _DEFAULT_MAX_ITER,
+    score_group: Sequence[float | Decimal] | None = None,
 ) -> list[FailureCluster]:
     """Cluster failure rows and label each cluster with top TF-IDF terms.
 
@@ -232,13 +233,18 @@ def cluster_failures(
     This function does not drop rows: the caller decides which failures to
     include. ``compare --cluster-failures`` passes score losses only.
 
+    Paired drops share one set of score units. ``score_group`` is every
+    score of the comparison the rows came from, so a drop uses the units
+    ``compare`` used for that row. By default the group is the scores of the
+    paired rows passed.
+
     ``k`` defaults to :func:`default_k`. Clusters are ordered by size
     (largest first), then by the first case id. Size-1 clusters are kept.
     A cluster that k-means leaves empty is omitted because it has no cases.
     """
     if isinstance(n_terms, bool) or not isinstance(n_terms, int) or n_terms < 0:
         raise ValueError("n_terms must be an integer >= 0")
-    items = [_failure_fields(item) for item in case_results]
+    items = _failure_items(case_results, score_group)
     if not items:
         return []
     chosen = embedder if embedder is not None else HashEmbedder()
@@ -269,17 +275,33 @@ def cluster_failures(
     return clusters
 
 
-def _failure_fields(item: PairedRow | CaseResult) -> tuple[str, str, Fraction]:
-    if isinstance(item, PairedRow):
-        base, cand = score_fractions((item.baseline_score, item.candidate_score))
-        return (
-            item.case_id,
-            item.candidate_output,
-            base - cand,
+def _failure_items(
+    case_results: Sequence[PairedRow | CaseResult],
+    score_group: Sequence[float | Decimal] | None,
+) -> list[tuple[str, str, Fraction]]:
+    for item in case_results:
+        if not isinstance(item, (PairedRow, CaseResult)):
+            raise TypeError("case_results must contain PairedRow or CaseResult items")
+    paired = [item for item in case_results if isinstance(item, PairedRow)]
+    group = (
+        [score for row in paired for score in (row.baseline_score, row.candidate_score)]
+        if score_group is None
+        else list(score_group)
+    )
+    units = iter(
+        score_fractions(
+            [score for row in paired for score in (row.baseline_score, row.candidate_score)],
+            group=group,
         )
-    if isinstance(item, CaseResult):
-        return (item.case_id, item.output, 1 - Fraction(item.score))
-    raise TypeError("case_results must contain PairedRow or CaseResult items")
+    )
+    items: list[tuple[str, str, Fraction]] = []
+    for item in case_results:
+        if isinstance(item, PairedRow):
+            base, cand = next(units), next(units)
+            items.append((item.case_id, item.candidate_output, base - cand))
+        else:
+            items.append((item.case_id, item.output, 1 - Fraction(item.score)))
+    return items
 
 
 def _top_terms(texts: Sequence[str], indices: Sequence[int], n_terms: int) -> list[str]:

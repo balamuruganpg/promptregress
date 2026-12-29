@@ -1695,6 +1695,11 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             losses,
             embedder=embedder,
             seed=int(args.seed),
+            score_group=[
+                score
+                for row in comparison.per_case
+                for score in (row.baseline_score, row.candidate_score)
+            ],
         )
     reports: dict[Path, str] = {}
     for path, render in (
@@ -2382,13 +2387,15 @@ def _make_judge(
     if kind == "echo":
         return EchoProvider()
     if kind == "openai":
-        return OpenAICompatibleProvider(
+        judge = OpenAICompatibleProvider(
             api_key=api_key,
             base_url=base_url,
             model=model,
             timeout=timeout,
             name="openai",
         )
+        judge.check_config()
+        return judge
     raise ValueError(f"Unknown judge provider {kind}")
 
 
@@ -2422,12 +2429,17 @@ def _provider_for_matrix(config: MatrixConfig, args: argparse.Namespace) -> Prov
             api_key = str(api_key)
         if base_url is not None:
             base_url = str(base_url)
-        return OpenAICompatibleProvider(
-            api_key=api_key,
-            base_url=base_url,
-            model=config.model,
-            timeout=timeout,
-        )
+        try:
+            openai = OpenAICompatibleProvider(
+                api_key=api_key,
+                base_url=base_url,
+                model=config.model,
+                timeout=timeout,
+            )
+            openai.check_config()
+        except ValueError as exc:
+            raise ValueError(f"matrix config {config.name}: {exc}") from exc
+        return openai
     raise ValueError(f"Unknown provider {config.provider}")
 
 
@@ -2535,21 +2547,25 @@ def _build_provider(args: argparse.Namespace) -> Provider:
         api_key = args.api_key if args.api_key is None else str(args.api_key)
         base_url = args.base_url if args.base_url is None else str(args.base_url)
         model = args.model if args.model is None else str(args.model)
-        return OpenAICompatibleProvider(
+        openai = OpenAICompatibleProvider(
             api_key=api_key,
             base_url=base_url,
             model=model,
             timeout=timeout,
         )
+        openai.check_config()
+        return openai
     if kind == "anthropic":
         timeout = float(args.timeout)
         api_key = args.api_key if args.api_key is None else str(args.api_key)
         model = args.model if args.model is None else str(args.model)
-        return AnthropicProvider(
+        anthropic = AnthropicProvider(
             api_key=api_key,
             model=model,
             timeout=timeout,
         )
+        anthropic.check_config()
+        return anthropic
     raise ValueError(f"Unknown provider {kind}")
 
 

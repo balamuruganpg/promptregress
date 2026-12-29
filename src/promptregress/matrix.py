@@ -7,21 +7,28 @@ interval from :func:`promptregress.stats.compare_runs`. The best row's
 difference is 0 with a point interval. This is a ranking, not a gate.
 """
 
-import json
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from decimal import Decimal
+from fractions import Fraction
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from promptregress._numeric import unit_decimal, uses_decimal_spelling
+from promptregress._numeric import (
+    SpellingGroup,
+    format_fraction,
+    mean_latency_numbers,
+    uses_decimal_spelling,
+)
 from promptregress.cache import ResponseCache
 from promptregress.gate import _decision_places, _fmt_vs_zero
 from promptregress.junit_xml import atomic_write_text
 from promptregress.loading import (
     YAMLIntegerError,
+    _dumps_with_decimals,
     _json_score_difference,
     loads_strict_yaml,
     strip_utf8_bom_text,
@@ -60,7 +67,12 @@ class MatrixConfig:
 
 @dataclass(frozen=True)
 class MatrixRow:
-    """One config after ranking, including its difference from the best."""
+    """One config after ranking, including its difference from the best.
+
+    ``exact_mean_score`` is the exact mean the ranking sorted on, in the
+    matrix's shared score units. ``mean_score`` is that mean rounded to a
+    float. ``None`` on a hand-built row means ``mean_score`` is exact.
+    """
 
     rank: int
     name: str
@@ -72,6 +84,7 @@ class MatrixRow:
     diff_vs_best: float
     ci_low: float
     ci_high: float
+    exact_mean_score: Fraction | None = None
 
 
 @dataclass(frozen=True)
@@ -218,14 +231,14 @@ def rank_runs(
     # Decimal("0.25") is that float's own spelling and must not do so either.
     scores = [case.score for _, run, _ in finished for case in run.results]
     if any(uses_decimal_spelling(score) for score in scores):
+        spelling = SpellingGroup(scores)
         finished = [
             (
                 config,
                 replace(
                     run,
                     results=[
-                        replace(case, score=unit_decimal(case.score, scores))
-                        for case in run.results
+                        replace(case, score=spelling.unit(case.score)) for case in run.results
                     ],
                 ),
                 model,
@@ -256,6 +269,7 @@ def rank_runs(
                 diff_vs_best=comparison.mean_diff,
                 ci_low=comparison.ci_low,
                 ci_high=comparison.ci_high,
+                exact_mean_score=run._exact_mean_score(),
             )
         )
     return MatrixResult(
@@ -270,7 +284,14 @@ def rank_runs(
 
 
 def matrix_to_dict(result: MatrixResult) -> dict[str, Any]:
-    """JSON-ready ranking."""
+    """JSON-ready ranking.
+
+    ``mean_score`` is the float mean. When two rows have the same float mean
+    but different exact means, every ``mean_score`` is the exact mean
+    instead (a float when its JSON spelling is exact, otherwise a decimal),
+    so the published means show the order the ranking used.
+    """
+    means = _published_means(result.rows)
     return {
         "suite_name": result.suite_name,
         "best": result.best_name,
@@ -285,13 +306,13 @@ def matrix_to_dict(result: MatrixResult) -> dict[str, Any]:
                 "provider": row.provider,
                 "model": row.model,
                 "template": row.template,
-                "mean_score": row.mean_score,
+                "mean_score": mean,
                 "pass_rate": row.pass_rate,
                 "diff_vs_best": _json_score_difference(row.diff_vs_best),
                 "ci_low": _json_score_difference(row.ci_low),
                 "ci_high": _json_score_difference(row.ci_high),
             }
-            for row in result.rows
+            for row, mean in zip(result.rows, means, strict=True)
         ],
     }
 
@@ -314,21 +335,76 @@ def render_matrix_markdown(result: MatrixResult) -> str:
         f"{level}% CI high |",
         "| ---: | --- | ---: | ---: | ---: | ---: | ---: |",
     ]
-    mean_places = dict.fromkeys((row.mean_score for row in result.rows), 6)
-    for left, right in pairwise(result.rows):
-        if left.mean_score != right.mean_score:
-            places = _decision_places(left.mean_score, right.mean_score)
-            mean_places[left.mean_score] = max(mean_places[left.mean_score], places)
-            mean_places[right.mean_score] = max(mean_places[right.mean_score], places)
-    for row in result.rows:
-        places = mean_places[row.mean_score]
+    for row, mean in zip(result.rows, _mean_cells(result.rows), strict=True):
         lines.append(
-            f"| {row.rank} | {_cell(row.name)} | {row.mean_score:.{places}f} | "
+            f"| {row.rank} | {_cell(row.name)} | {mean} | "
             f"{row.pass_rate:.6f} | {_fmt_vs_zero(row.diff_vs_best)} | "
             f"{_fmt_vs_zero(row.ci_low)} | {_fmt_vs_zero(row.ci_high)} |"
         )
     lines.append("")
     return "\n".join(lines)
+
+
+def _exact_mean(row: MatrixRow) -> Fraction:
+    return row.exact_mean_score if row.exact_mean_score is not None else Fraction(row.mean_score)
+
+
+def _floats_show_ranking(rows: Sequence[MatrixRow]) -> bool:
+    """True when equal float means always have equal exact means."""
+    seen: dict[float, Fraction] = {}
+    for row in rows:
+        exact = _exact_mean(row)
+        if seen.setdefault(row.mean_score, exact) != exact:
+            return False
+    return True
+
+
+def _published_means(rows: Sequence[MatrixRow]) -> list[float | Decimal]:
+    if _floats_show_ranking(rows):
+        return [row.mean_score for row in rows]
+    return mean_latency_numbers([_exact_mean(row) for row in rows])
+
+
+def _mean_cells(rows: Sequence[MatrixRow]) -> list[str]:
+    """Mean score cells: six places, more when six would hide a result.
+
+    A nonzero mean never prints as zero, and adjacent distinct means never
+    print alike. When two rows share a float mean but not an exact mean, the
+    cells print the exact means at one shared precision instead.
+    """
+    if not _floats_show_ranking(rows):
+        return _exact_mean_cells(rows)
+    mean_places = {row.mean_score: _decision_places(row.mean_score, 0.0) for row in rows}
+    for left, right in pairwise(rows):
+        if left.mean_score != right.mean_score:
+            places = _decision_places(left.mean_score, right.mean_score)
+            mean_places[left.mean_score] = max(mean_places[left.mean_score], places)
+            mean_places[right.mean_score] = max(mean_places[right.mean_score], places)
+    return [f"{row.mean_score:.{mean_places[row.mean_score]}f}" for row in rows]
+
+
+def _exact_mean_cells(rows: Sequence[MatrixRow]) -> list[str]:
+    exact = [_exact_mean(row) for row in rows]
+    distinct = sorted(set(exact))
+    agreed: dict[Fraction, str] | None = None
+    for places in range(6, 360):
+        texts = {value: format_fraction(value, places) for value in distinct}
+        shown = [Decimal(texts[value]) for value in distinct]
+        if any(left >= right for left, right in pairwise(shown)):
+            continue
+        if any(
+            number.is_zero() != (value == 0) for value, number in zip(distinct, shown, strict=True)
+        ):
+            continue
+        if all(
+            float(texts[value]) == row.mean_score for value, row in zip(exact, rows, strict=True)
+        ):
+            return [texts[value] for value in exact]
+        if agreed is None:
+            agreed = texts
+    if agreed is not None:
+        return [agreed[value] for value in exact]
+    return [str(number) for number in mean_latency_numbers(exact)]
 
 
 def write_matrix_json(result: MatrixResult, path: str | Path) -> None:
@@ -338,7 +414,7 @@ def write_matrix_json(result: MatrixResult, path: str | Path) -> None:
 
 def render_matrix_json(result: MatrixResult) -> str:
     """Return the ranking as indented JSON with a trailing newline."""
-    return json.dumps(matrix_to_dict(result), indent=2, allow_nan=False) + "\n"
+    return _dumps_with_decimals(matrix_to_dict(result), indent=2, allow_nan=False) + "\n"
 
 
 def write_matrix_markdown(result: MatrixResult, path: str | Path) -> None:
