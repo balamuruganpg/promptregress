@@ -32,6 +32,8 @@
 - `compare`, `matrix` and `calibrate` reject bad flags before any provider or judge call and before `--cache` is written: non-finite gate budgets (`--max-regression`, `--min-pass-rate`, `--max-mean-drift`, `--max-cost-usd`, `--max-p95-latency-ms`), `--pairwise-judge` without a judge provider or rubric (or with a judge that cannot be built), `--embedder sentence-transformer` without the `ml` extra, matrix `--n-boot` / `--seed` / `--alpha` / `--ci-method`, and calibrate `--conformal-alpha` / `--threshold`. The messages and exit code 2 are unchanged.
 - Suite audit compares two copies of one config in their shared score units, so a float `0.1` and a `score_decimal` copy `Decimal("0.1")` (both printed `"score": 0.1`) are one config instead of a conflict. A copy whose score really differs still raises.
 - GUIDE documents the live annotation comma escape `%2C` (not `%3B`). README and `synth --help` state that a `.csv` synth output keeps only `id`, `input` and `reference`, and that `.jsonl` drops scoring weights.
+- A directory at a `--cache` key path is a named error (`--cache entry … is a directory, not a cache file`, exit 2) before the provider is called. Before, it was a miss: the provider was called and then the cache write failed with a bare `IsADirectoryError`. A symlink at the key path, a missing file and a corrupt file are still misses.
+- The README test badge shows the current passing count.
 
 ## 0.15.10 — 2026-11-29
 

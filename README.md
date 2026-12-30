@@ -4,7 +4,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/version-0.15.10-5b6ee1" alt="Version 0.15.10"/>
-  <img src="https://img.shields.io/badge/tests-730%20passed-brightgreen" alt="730 tests passed"/>
+  <img src="https://img.shields.io/badge/tests-2626%20passed-brightgreen" alt="2626 tests passed"/>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"/>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"/></a>
   <a href="https://github.com/balamuruganpg/promptregress/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/balamuruganpg/promptregress/ci.yml?label=CI" alt="CI status"/></a>

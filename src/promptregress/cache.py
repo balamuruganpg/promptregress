@@ -76,8 +76,10 @@ class ResponseCache:
 
         A missing file, an unreadable file, invalid UTF-8, invalid JSON, or a
         document without a string ``response`` is a miss. Callers then treat
-        it like a cache miss and may overwrite the file. Hit and miss counts
-        are updated once; this delegates to :meth:`get_record`.
+        it like a cache miss and may overwrite the file. A directory at the
+        key path cannot be overwritten, so it raises ``ValueError`` before
+        any provider call. Hit and miss counts are updated once; this
+        delegates to :meth:`get_record`.
         """
         record = self.get_record(provider_name, model, prompt)
         if record is None:
@@ -92,6 +94,7 @@ class ResponseCache:
         """
         path = self._path(provider_name, model, prompt)
         with self._lock:
+            _reject_directory_entry(path)
             if not path.is_file():
                 self.misses += 1
                 return None
@@ -159,6 +162,8 @@ class ResponseCache:
                     mode = path.lstat().st_mode
                 except FileNotFoundError:
                     mode = 0
+                if stat.S_ISDIR(mode):
+                    raise ValueError(_directory_entry_message(path))
                 if stat.S_ISREG(mode):
                     tmp_path.chmod(stat.S_IMODE(mode))
                 os.replace(tmp_path, path)
@@ -182,6 +187,26 @@ class ResponseCache:
             if uses_entry or (paths_same_file(path, protected) and not has_alias):
                 raise ValueError(f"--cache entry {path} must be a different path from {label}")
         return path
+
+
+def _reject_directory_entry(path: Path) -> None:
+    """Raise when a real directory sits at a cache key path.
+
+    ``os.replace`` cannot overwrite a directory, so treating it as a miss
+    would spend a provider call and then fail in :meth:`ResponseCache.put`.
+    A symlink at the key path is not a directory entry: ``put`` replaces the
+    link itself, so it stays a miss.
+    """
+    try:
+        mode = path.lstat().st_mode
+    except OSError:
+        return
+    if stat.S_ISDIR(mode):
+        raise ValueError(_directory_entry_message(path))
+
+
+def _directory_entry_message(path: Path) -> str:
+    return f"--cache entry {path} is a directory, not a cache file; remove it and rerun"
 
 
 def _directory_entry(path: Path) -> tuple[int, int, str]:
