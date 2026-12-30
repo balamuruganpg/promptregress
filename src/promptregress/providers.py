@@ -13,6 +13,7 @@ from decimal import Decimal
 from typing import Any, Protocol, runtime_checkable
 
 from promptregress._numeric import is_finite_number
+from promptregress.loading import DuplicateJSONKeyError, loads_strict_json
 
 _DEFAULT_BASE_URL = "https://api.openai.com/v1"
 _DEFAULT_MODEL = "gpt-4o-mini"
@@ -352,7 +353,7 @@ class OpenAICompatibleProvider:
         request = urllib.request.Request(url, data=data, headers=headers, method="POST")
         with urllib.request.urlopen(request, timeout=self.timeout) as response:
             raw = response.read()
-        parsed = json.loads(raw.decode("utf-8"))
+        parsed = _loads_response_json(raw)
         return Completion(
             text=_content_from_payload(parsed),
             usage=_usage_from_payload(parsed),
@@ -482,11 +483,26 @@ class AnthropicProvider:
             if status is not None and status != 200:
                 raise ProviderError(f"Anthropic request returned status {status}")
             raw = response.read()
-        parsed = json.loads(raw.decode("utf-8"))
+        parsed = _loads_response_json(raw)
         return Completion(
             text=_anthropic_text(parsed),
             usage=_anthropic_usage(parsed),
         )
+
+
+def _loads_response_json(raw: bytes) -> Any:
+    """Decode a provider response body, rejecting a repeated object key.
+
+    The stdlib default keeps the last copy of a repeated key, so a body with
+    two ``choices`` / ``content`` / ``usage`` members could silently swap the
+    scored text or the token counts. A duplicate is a :class:`ProviderError`
+    (retried like any other bad payload), matching the strict JSON readers
+    used for suites, pricing, matrices and reports.
+    """
+    try:
+        return loads_strict_json(raw.decode("utf-8"))
+    except DuplicateJSONKeyError as exc:
+        raise ProviderError(f"response JSON has a {exc}") from exc
 
 
 def _normalize_rule(rule: tuple[str, Any]) -> tuple[str, str | tuple[str, ...]]:

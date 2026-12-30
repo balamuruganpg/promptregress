@@ -124,11 +124,36 @@ runs:
             record(2)
             raise SystemExit(2)
 
+        class StrictLoader(yaml.SafeLoader):
+            """safe_load that rejects a repeated key instead of keeping the last."""
+
+        def strict_mapping(loader: yaml.SafeLoader, node: yaml.MappingNode) -> dict:
+            seen: set = set()
+            for key_node, _value_node in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    continue
+                key = loader.construct_object(key_node, deep=True)
+                try:
+                    duplicate = key in seen
+                except TypeError:
+                    continue
+                if duplicate:
+                    raise yaml.constructor.ConstructorError(
+                        "while constructing a mapping",
+                        node.start_mark,
+                        f"duplicate key {key!r}",
+                        key_node.start_mark,
+                    )
+                seen.add(key)
+            return loader.construct_mapping(node, deep=True)
+
+        StrictLoader.add_constructor("tag:yaml.org,2002:map", strict_mapping)
+
         def load_config(value: str) -> dict:
             path = Path(value)
             if path.is_file() and path.suffix.lower() in {".yaml", ".yml"}:
                 try:
-                    loaded = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+                    loaded = yaml.load(path.read_text(encoding="utf-8-sig"), Loader=StrictLoader)
                 except yaml.YAMLError as exc:
                     fail(f"{value} is not valid YAML: {exc}")
                 if not isinstance(loaded, dict) or not isinstance(loaded.get("template"), str):

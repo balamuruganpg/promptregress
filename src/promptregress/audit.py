@@ -64,7 +64,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import Literal
 
-from promptregress._numeric import binary_units, sqrt_ratio
+from promptregress._numeric import binary_units, paired_score_fractions, sqrt_ratio
 from promptregress.irt import _report_score, fit_runs
 from promptregress.junit_xml import strip_unpaired_surrogates
 from promptregress.loading import (
@@ -1085,13 +1085,33 @@ def _dedupe_configs(
             order.append(run)
             continue
         previous_run, previous_label = previous
-        if _signature(previous_run) != signature:
+        if not _same_signature(_signature(previous_run), signature):
             raise ValueError(
                 f"config {run.config_name!r} in {label} does not match {previous_label}: "
                 "the same config name has different case scores or pass bits"
             )
         ignored.append(IgnoredConfig(config=run.config_name, path=label, kept_path=previous_label))
     return order, ignored
+
+
+def _same_signature(
+    left: tuple[tuple[str, float | Decimal, bool], ...],
+    right: tuple[tuple[str, float | Decimal, bool], ...],
+) -> bool:
+    """True when two copies of a config have the same case ids, scores and pass bits.
+
+    Scores are compared in the shared score units of the two copies, so a
+    report's float ``0.1`` and another report's ``score_decimal`` copy
+    ``Decimal("0.1")`` (both printed ``"score": 0.1``) are the same score.
+    """
+    if left == right:
+        return True
+    if [(case_id, passed) for case_id, _, passed in left] != [
+        (case_id, passed) for case_id, _, passed in right
+    ]:
+        return False
+    pairs = [(a[1], b[1]) for a, b in zip(left, right, strict=True)]
+    return all(a == b for a, b in paired_score_fractions(pairs))
 
 
 def _signature(run: RunResult) -> tuple[tuple[str, float | Decimal, bool], ...]:

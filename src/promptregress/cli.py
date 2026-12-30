@@ -92,7 +92,13 @@ from promptregress.matrix import (
     render_matrix_markdown,
     run_matrix,
 )
-from promptregress.models import Comparison, CostEstimate, PairwiseSummary, RunResult, Suite
+from promptregress.models import (
+    CaseResult,
+    Comparison,
+    CostEstimate,
+    RunResult,
+    Suite,
+)
 from promptregress.pairwise import pairwise_judge, with_pairwise
 from promptregress.pareto import (
     format_pareto,
@@ -999,7 +1005,10 @@ def build_parser() -> argparse.ArgumentParser:
             "by the selected operators (whitespace and case, punctuation, a "
             "small synonym map, instruction wrappers, a distractor sentence, "
             "a few homoglyphs, and thousands-separator numbers). References "
-            "and assertions are copied. The output is an ordinary suite: run "
+            "and assertions are copied into a .json, .yaml, or .jsonl output "
+            "(.jsonl drops scoring weights). A .csv output keeps only id, "
+            "input, and reference, and the loader then attaches exact_match. "
+            "The output is an ordinary suite: run "
             "and compare score it with no extra flags. The input file is not "
             "modified. Exits 2 on an unknown operator, an empty suite, or an "
             "unwritable --out path. These edits test surface form. They do "
@@ -1616,6 +1625,13 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         args.cache,
         writes_history=not args.no_history,
     )
+    # Usage errors that used to surface only after both sides were scored
+    # (and written to --cache): gate budgets, the pairwise judge flags and
+    # judge construction, and the embedder's optional dependency.
+    _check_gate_flags(args)
+    pairwise_judge_provider = _pairwise_judge_from_args(args) if args.pairwise_judge else None
+    embedder_name = str(args.embedder)
+    embedder = make_embedder(embedder_name)
     provider = _build_provider(args)
     cache = _cache_from_args(args, protected_paths)
     workers = int(args.workers)
@@ -1669,23 +1685,23 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         seed=int(args.seed),
         ci_method=str(args.ci_method),
     )
-    embedder_name = str(args.embedder)
-    embedder = make_embedder(embedder_name)
     comparison = with_drift(
         comparison,
         measure_drift(comparison, embedder, embedder_name=embedder_name),
     )
-    if args.pairwise_judge:
-        comparison = with_pairwise(comparison, _pairwise_from_args(args, suite, comparison))
-    verdict = evaluate_gate(
-        comparison,
-        max_regression=float(args.max_regression),
-        min_candidate_pass_rate=args.min_pass_rate,
-        require_significant=bool(args.require_significant),
-        max_mean_drift=None if args.max_mean_drift is None else float(args.max_mean_drift),
-        max_cost_usd=getattr(args, "max_cost_usd", None),
-        max_p95_latency_ms=args.max_p95_latency_ms,
-    )
+    if pairwise_judge_provider is not None:
+        comparison = with_pairwise(
+            comparison,
+            pairwise_judge(
+                comparison,
+                suite,
+                pairwise_judge_provider,
+                str(args.judge_rubric),
+                seed=int(args.seed),
+                ci_method=str(args.ci_method),
+            ),
+        )
+    verdict = evaluate_gate(comparison, **_gate_kwargs(args))
     failure_clusters: list[FailureCluster] | None = None
     reported_embedder: str | None = None
     if args.cluster_failures:
@@ -2332,11 +2348,33 @@ def _build_judge(args: argparse.Namespace) -> Provider:
     )
 
 
-def _pairwise_from_args(
-    args: argparse.Namespace,
-    suite: Suite,
-    comparison: Comparison,
-) -> PairwiseSummary:
+def _gate_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    """The ``compare`` gate flags as :func:`evaluate_gate` keyword arguments."""
+    return {
+        "max_regression": float(args.max_regression),
+        "min_candidate_pass_rate": args.min_pass_rate,
+        "require_significant": bool(args.require_significant),
+        "max_mean_drift": None if args.max_mean_drift is None else float(args.max_mean_drift),
+        "max_cost_usd": getattr(args, "max_cost_usd", None),
+        "max_p95_latency_ms": args.max_p95_latency_ms,
+    }
+
+
+def _check_gate_flags(args: argparse.Namespace) -> None:
+    """Reject a bad gate budget (for example ``nan``) before any provider call.
+
+    The gate's own checks run on a one-case placeholder comparison, so the
+    rules and messages stay :func:`evaluate_gate`'s. The verdict is discarded.
+    """
+    row = CaseResult(
+        case_id="placeholder", output="", scores={}, score=0.0, passed=True, latency_ms=0.0
+    )
+    run = RunResult(suite_name="placeholder", config_name="placeholder", results=[row])
+    evaluate_gate(compare_runs(run, run, n_boot=1), **_gate_kwargs(args))
+
+
+def _pairwise_judge_from_args(args: argparse.Namespace) -> Provider:
+    """Check the ``--pairwise-judge`` flags and build the judge, before scoring."""
     if not args.judge_provider:
         raise ValueError("--pairwise-judge requires --judge-provider")
     if args.judge_rubric is None or str(args.judge_rubric).strip() == "":
@@ -2348,7 +2386,7 @@ def _pairwise_from_args(
         api_key = str(api_key)
     if base_url is not None:
         base_url = str(base_url)
-    judge = _make_judge(
+    return _make_judge(
         kind=str(args.judge_provider),
         model=model,
         mock_rules=args.judge_mock_rules,
@@ -2356,14 +2394,6 @@ def _pairwise_from_args(
         api_key=api_key,
         base_url=base_url,
         timeout=float(args.timeout),
-    )
-    return pairwise_judge(
-        comparison,
-        suite,
-        judge,
-        str(args.judge_rubric),
-        seed=int(args.seed),
-        ci_method=str(args.ci_method),
     )
 
 

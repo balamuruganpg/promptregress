@@ -7,6 +7,7 @@ interval from :func:`promptregress.stats.compare_runs`. The best row's
 difference is 0 with a point interval. This is a ranking, not a gate.
 """
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -36,7 +37,7 @@ from promptregress.loading import (
 from promptregress.models import RunResult, Suite
 from promptregress.providers import Provider, provider_model_name
 from promptregress.runner import run_suite
-from promptregress.stats import compare_runs
+from promptregress.stats import compare_runs, paired_bootstrap_ci
 
 _PROVIDER_KINDS = {"mock", "echo", "openai"}
 
@@ -183,9 +184,17 @@ def run_matrix(
     alpha: float = 0.05,
     ci_method: str = "percentile",
 ) -> MatrixResult:
-    """Run every config and rank the runs by mean score."""
+    """Run every config and rank the runs by mean score.
+
+    Bad bootstrap arguments (``n_boot``, ``seed``, ``alpha``, ``ci_method``)
+    raise before any provider call or cache write, with the errors
+    :func:`rank_runs` would raise after scoring every config.
+    """
     if len(entries) < 2:
         raise MatrixError("A matrix needs at least two named configs")
+    # Empty diffs: the shared helper validates its arguments, then returns
+    # without resampling, so the check costs nothing for a large n_boot.
+    paired_bootstrap_ci([], n_boot=n_boot, seed=seed, alpha=alpha, method=ci_method)
     finished: list[tuple[MatrixConfig, RunResult, str]] = []
     for config, provider in entries:
         result = run_suite(
@@ -495,7 +504,7 @@ def _optional_timeout(
     if "timeout" not in body or body["timeout"] is None:
         return None
     value = body["timeout"]
-    problem = f"Config {name!r} timeout must be a positive number"
+    problem = f"Config {name!r} timeout must be a positive finite number"
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise MatrixError(problem)
     try:
@@ -509,7 +518,9 @@ def _optional_timeout(
         raise MatrixError(
             f"{path}:{mark.line + 1}: config {name!r} field 'timeout' must fit in a float"
         ) from exc
-    if timeout <= 0:
+    # ``.nan`` / ``.inf`` pass ``<= 0``; the HTTP clients reject them, so
+    # the loader does too (a mock config would otherwise rank with them).
+    if not math.isfinite(timeout) or timeout <= 0:
         raise MatrixError(problem)
     return timeout
 

@@ -554,7 +554,7 @@ note=Delta is the mean of per-case score without the section, minus the full-pro
 <details>
 <summary><strong>🧪 Adversarial suite synthesis — probe surface robustness</strong></summary>
 
-`promptregress synth` reads a suite and writes a **new** file. It does not modify the input. Each case input is perturbed by one operator at a time. References, assertions, tags, and scoring weights are copied. The new case id is `{source_id}__{operator}` (plus `__{index}` when `--per-case` is greater than 1). Metadata records `source_case_id`, `operator`, `variant_index`, and `changed`.
+`promptregress synth` reads a suite and writes a **new** file. It does not modify the input. Each case input is perturbed by one operator at a time. References, assertions, tags, and scoring weights are copied into a `.json` or `.yaml` output. A `.jsonl` output keeps assertions and tags but not scoring weights, and a `.csv` output keeps only `id`, `input`, and `reference` (the loader then attaches `exact_match`). The new case id is `{source_id}__{operator}` (plus `__{index}` when `--per-case` is greater than 1). Metadata records `source_case_id`, `operator`, `variant_index`, and `changed`.
 
 `run` and `compare` score that file as an ordinary suite. No extra flag is required. Pairing is between two configs on the variant cases, not between a variant and its source case.
 

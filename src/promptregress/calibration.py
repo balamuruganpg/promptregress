@@ -47,12 +47,18 @@ from promptregress._numeric import (
 )
 from promptregress.conformal import (
     ConformalResult,
+    _alpha,
     calibrate_threshold,
     conformal_to_dict,
     format_conformal,
 )
 from promptregress.gate import _fmt_precise
-from promptregress.loading import _dumps_with_decimals, strip_utf8_bom_text
+from promptregress.loading import (
+    DuplicateJSONKeyError,
+    _dumps_with_decimals,
+    loads_strict_json,
+    strip_utf8_bom_text,
+)
 from promptregress.models import AssertionSpec, Case, JudgeAgreement, RunResult
 from promptregress.providers import Provider
 from promptregress.scorers import (
@@ -397,7 +403,8 @@ def load_calibration_jsonl(path: str | Path) -> list[CalibrationExample]:
     """Load ``{input, reference, output, human_score}`` rows.
 
     Blank lines are skipped. ``reference`` may be omitted or null. ``id`` is
-    optional. A malformed line raises :class:`ValueError` with the line number.
+    optional. A malformed line, including one that repeats a JSON key, raises
+    :class:`ValueError` with the line number.
     """
     examples: list[CalibrationExample] = []
     # utf-8-sig (+ residual / per-line BOM strip) matches suite/pricing
@@ -411,9 +418,14 @@ def load_calibration_jsonl(path: str | Path) -> list[CalibrationExample]:
         if raw.strip() == "":
             continue
         try:
-            payload = json.loads(raw, parse_float=decimal_from_json_number)
+            payload = loads_strict_json(raw, parse_float=decimal_from_json_number)
         except json.JSONDecodeError as exc:
             raise ValueError(f"{path}:{line_number}: invalid JSON: {exc.msg}") from exc
+        except DuplicateJSONKeyError as exc:
+            # Last-wins would silently swap a ``human_score`` and move
+            # kappa / MAE / the conformal cut; suite and history JSONL
+            # already reject a repeated key.
+            raise ValueError(f"{path}:{line_number}: invalid JSON: {exc}") from exc
         except InvalidOperation as exc:
             raise ValueError(f"{path}:{line_number}: invalid JSON number") from exc
         examples.append(_example_from_payload(payload, path, line_number))
@@ -461,7 +473,15 @@ def calibrate_examples(
     threshold: float | Decimal = 0.5,
     conformal_alpha: float | Decimal | None = None,
 ) -> CalibrationReport:
-    """Run ``llm_judge`` on each example and calibrate against ``human_score``."""
+    """Run ``llm_judge`` on each example and calibrate against ``human_score``.
+
+    A non-finite ``threshold`` or a ``conformal_alpha`` outside ``(0, 1)``
+    raises :class:`ValueError` before the judge is called, with the same
+    message :func:`calibrate` would raise after scoring every row.
+    """
+    _threshold(threshold)
+    if conformal_alpha is not None:
+        _alpha(conformal_alpha)
     judge_scores, notes = score_with_judge(examples, judge, rubric)
     human_scores = [example.human_score for example in examples]
     return calibrate(

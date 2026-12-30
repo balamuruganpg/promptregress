@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from promptregress.junit_xml import paths_same_file
+from promptregress.loading import loads_strict_json
 
 
 @dataclass(frozen=True)
@@ -95,7 +96,9 @@ class ResponseCache:
                 self.misses += 1
                 return None
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                # A repeated key (DuplicateJSONKeyError, a ValueError) is a
+                # miss: last-wins could swap the cached ``response``.
+                data = loads_strict_json(path.read_text(encoding="utf-8"))
                 response = data["response"]
             except (OSError, ValueError, KeyError, TypeError):
                 self.misses += 1
