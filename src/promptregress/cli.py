@@ -84,7 +84,13 @@ from promptregress.junit_xml import (
     render_junit_xml,
     strip_unpaired_surrogates,
 )
-from promptregress.loading import SuiteError, _dumps_with_decimals, load_suite, suite_schema_path
+from promptregress.loading import (
+    SuiteError,
+    _dumps_with_decimals,
+    has_line_break,
+    load_suite,
+    suite_schema_path,
+)
 from promptregress.matrix import (
     MatrixConfig,
     load_matrix,
@@ -313,7 +319,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Suite file (.json, .yaml, .yml, .jsonl, or .csv)",
     )
     _add_provider_flags(run_parser)
-    run_parser.add_argument("--config-name", required=True, help="Name recorded on this run")
+    run_parser.add_argument(
+        "--config-name",
+        required=True,
+        type=_parse_config_name,
+        help="Name recorded on this run",
+    )
     run_parser.add_argument(
         "--out",
         required=True,
@@ -410,6 +421,7 @@ def build_parser() -> argparse.ArgumentParser:
     compare_parser.add_argument(
         "--baseline-config-name",
         default="baseline",
+        type=_parse_config_name,
         help="Config name recorded when the baseline template is executed (default: baseline)",
     )
     compare_parser.add_argument(
@@ -424,6 +436,7 @@ def build_parser() -> argparse.ArgumentParser:
     compare_parser.add_argument(
         "--candidate-name",
         default="candidate",
+        type=_parse_config_name,
         help="Config name recorded for the candidate run (default: candidate)",
     )
     compare_parser.add_argument(
@@ -2187,6 +2200,13 @@ def _cmd_doctor() -> int:
 
 def _annotations_enabled(args: argparse.Namespace) -> bool:
     return github_annotations_enabled(bool(getattr(args, "github_annotations", False)))
+
+
+def _parse_config_name(value: str) -> str:
+    """Reject a config name that would split the one-line text summary."""
+    if has_line_break(value):
+        raise argparse.ArgumentTypeError(f"config name must be a single line: {value!r}")
+    return value
 
 
 def _parse_cost_budget(value: str) -> Decimal:

@@ -133,7 +133,7 @@ def test_loader_records_case_lines(tmp_path: Path) -> None:
 
     weird = tmp_path / "weird.json"
     weird.write_text(
-        json.dumps({"name": "s", "cases": [{"id": "a\nb", "input": "q", "assertions": []}]}) + "\n",
+        json.dumps({"name": "s", "cases": [{"id": "a", "input": "q\nr", "assertions": []}]}) + "\n",
         encoding="utf-8",
     )
     # Escaped newline stays on one physical line; compose marks that line.

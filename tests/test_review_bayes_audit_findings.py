@@ -488,9 +488,11 @@ def test_bayes_text_normalizes_a_small_negative_result_rounded_to_zero() -> None
     assert result.ci_high == -1e-10
 
 
-def test_audit_lint_files_duplicate_newline_id_against_the_case(
+def test_audit_lint_files_duplicate_newline_id_as_one_load_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # Fix round 72: a case id may not hold a line break, so the file is one
+    # load error (exit 1) instead of a duplicate_case_id finding.
     case_id = "a\nb"
     path = tmp_path / "duplicate.json"
     path.write_text(
@@ -501,8 +503,8 @@ def test_audit_lint_files_duplicate_newline_id_against_the_case(
     assert main(["audit", str(path), "--json"]) == 1
     findings = json.loads(capsys.readouterr().out)["findings"]
     assert len(findings) == 1
-    assert findings[0]["check"] == "duplicate_case_id"
-    assert findings[0]["case"] == case_id
+    assert findings[0]["check"] == "load"
+    assert findings[0]["message"] == "Case 1 id 'a\\nb' must be a single line"
 
 
 def test_select_rejects_an_integer_score_outside_the_finite_float_range() -> None:

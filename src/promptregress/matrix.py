@@ -31,6 +31,7 @@ from promptregress.loading import (
     YAMLIntegerError,
     _dumps_with_decimals,
     _json_score_difference,
+    has_line_break,
     loads_strict_yaml,
     strip_utf8_bom_text,
 )
@@ -440,6 +441,8 @@ def _raw_items(loaded: Any, path: Path) -> list[tuple[str, Any]]:
             name = body.get("name")
             if not isinstance(name, str) or name.strip() == "":
                 raise MatrixError(f"{path}: config {index} needs a non-empty name")
+            if has_line_break(name):
+                raise MatrixError(f"{path}: config name {name!r} must be a single line")
             items.append((name, body))
         return items
     if isinstance(loaded, dict):
@@ -447,6 +450,8 @@ def _raw_items(loaded: Any, path: Path) -> list[tuple[str, Any]]:
         for name, body in loaded.items():
             if not isinstance(name, str) or name.strip() == "":
                 raise MatrixError(f"{path}: config names must be non-empty strings")
+            if has_line_break(name):
+                raise MatrixError(f"{path}: config name {name!r} must be a single line")
             if not isinstance(body, dict):
                 raise MatrixError(f"{path}: config {name!r} must be a mapping")
             items.append((name, body))

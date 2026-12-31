@@ -25,6 +25,16 @@ class SuiteError(ValueError):
     """A suite file is missing, empty, or malformed."""
 
 
+def has_line_break(text: str) -> bool:
+    """Return whether ``text`` holds a line boundary (``str.splitlines``).
+
+    Suite names, case ids and config names are printed on one line in the
+    ``run`` / ``compare`` text summaries, so a name that breaks a line would
+    split the record a log parser reads.
+    """
+    return text.splitlines() != [text]
+
+
 def suite_schema_path() -> Path:
     """JSON Schema (draft 2020-12) for the JSON/YAML suite document.
 
@@ -83,6 +93,8 @@ def suite_from_mapping(data: Any, default_name: str) -> Suite:
     name = data.get("name", default_name)
     if not isinstance(name, str) or not name.strip():
         raise SuiteError("Suite name must be a non-empty string")
+    if has_line_break(name):
+        raise SuiteError(f"Suite name {name!r} must be a single line")
     description_raw = data.get("description", "")
     if description_raw is None:
         description = ""
@@ -736,6 +748,8 @@ def _case_from_csv_row(
     case_id = (row.get("id") or "").strip()
     if not case_id:
         raise SuiteError(f"CSV row {index} is missing id")
+    if has_line_break(case_id):
+        raise SuiteError(f"CSV row {index} id {case_id!r} must be a single line")
     if "input" not in row or row.get("input") is None:
         raise SuiteError(f"CSV row {index} ({case_id}) is missing input")
     question = row.get("input") or ""
@@ -876,6 +890,8 @@ def _parse_case(raw: Any, index: int, *, source_line: int | None = None) -> Case
     case_id = raw["id"]
     if not isinstance(case_id, str) or not case_id.strip():
         raise SuiteError(f"Case {index} id must be a non-empty string")
+    if has_line_break(case_id):
+        raise SuiteError(f"Case {index} id {case_id!r} must be a single line")
     if "input" not in raw:
         raise SuiteError(f"Case {case_id} is missing input")
     question = raw["input"]

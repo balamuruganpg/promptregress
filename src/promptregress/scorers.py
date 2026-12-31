@@ -69,6 +69,12 @@ EXACT_KINDS: set[str] = set()
 EXACT_PASS_FLOOR = 0.999
 GRADED_MEAN_FLOOR = 0.5
 
+# A nonzero decimal with more decimal places than this is never turned into a
+# ``Fraction``. Its denominator would be ``10**places``, so a short reply such
+# as ``1e-99999999`` would take minutes to score. The bound is CPython's own
+# int/str digit limit.
+_MAX_DECIMAL_PLACES = 4300
+
 _WHITESPACE = re.compile(r"\s+")
 _NUMBER_RE = re.compile(r"[-+]?(?:\d+\.\d+|\d+\.|\.\d+|\d+)(?:[eE][-+]?\d+)?")
 _WORD_RE = re.compile(r"\w+")
@@ -758,6 +764,12 @@ def _schema_ok(instance: Any, schema: Any) -> bool:
     return True
 
 
+def _too_many_places(number: Decimal) -> bool:
+    """True when ``number`` is nonzero and needs more than ``_MAX_DECIMAL_PLACES`` places."""
+    exponent = number.as_tuple().exponent
+    return isinstance(exponent, int) and -exponent > _MAX_DECIMAL_PLACES and not number.is_zero()
+
+
 def _expected_number(value: Any) -> Fraction:
     if isinstance(value, bool) or not isinstance(value, (int, float, Decimal, str)):
         raise ScoreError("numeric_tolerance value must be a number")
@@ -767,6 +779,10 @@ def _expected_number(value: Any) -> Fraction:
         raise ScoreError("numeric_tolerance value must be a number") from exc
     if not number.is_finite() or not math.isfinite(float(number)):
         raise ScoreError("numeric_tolerance value must be finite")
+    if _too_many_places(number):
+        raise ScoreError(
+            f"numeric_tolerance value has more than {_MAX_DECIMAL_PLACES} decimal places"
+        )
     return Fraction(number)
 
 
@@ -777,6 +793,10 @@ def _tolerance(params: dict[str, Any]) -> Fraction:
     tol = decimal_spelling(raw)
     if not tol.is_finite() or not math.isfinite(float(tol)) or tol < 0:
         raise ScoreError("numeric_tolerance tol must be non-negative")
+    if _too_many_places(tol):
+        raise ScoreError(
+            f"numeric_tolerance tol has more than {_MAX_DECIMAL_PLACES} decimal places"
+        )
     return Fraction(tol)
 
 
@@ -796,7 +816,8 @@ def numeric_tolerance(output: str, case: Case, assertion: AssertionSpec) -> floa
         max(0.0, 1.0 - (delta - tol) / window)
 
     A match that overflows ``float`` or is not finite (``inf``, ``nan``)
-    scores 0.0. It does not raise.
+    scores 0.0, and so does a nonzero match with more than 4300 decimal
+    places (``1e-99999999``). It does not raise.
     """
     expected = _expected_number(assertion.value)
     tol = _tolerance(assertion.params)
@@ -807,7 +828,7 @@ def numeric_tolerance(output: str, case: Case, assertion: AssertionSpec) -> floa
         found = Decimal(match.group(0))
     except InvalidOperation:
         return 0.0
-    if not found.is_finite() or not math.isfinite(float(found)):
+    if not found.is_finite() or not math.isfinite(float(found)) or _too_many_places(found):
         return 0.0
     delta = abs(Fraction(found) - expected)
     if delta <= tol:
@@ -1139,6 +1160,8 @@ def _bare_unit_score(token: str) -> float | Decimal:
         raise ValueError(f"score {token[:24]} is outside [0, 1]") from exc
     if not number.is_finite() or not 0 <= number <= 1:
         raise ValueError(f"score {token} is outside [0, 1]")
+    if _too_many_places(number):
+        raise ValueError(f"score {token[:24]} has more than {_MAX_DECIMAL_PLACES} decimal places")
     rounded = float(number)
     return rounded if decimal_spelling(rounded) == number else number
 
@@ -1394,7 +1417,12 @@ def _judge_timeout(item: Mapping[str, Any], index: int) -> float:
     raw = item["timeout"]
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         raise _JudgeFailure(f"params.judges[{index}].timeout must be a positive number")
-    timeout = float(raw)
+    try:
+        timeout = float(raw)
+    except OverflowError:
+        # An integer past the float range is a bad timeout like ``inf``. It is
+        # recorded on the case, not raised out of the run.
+        timeout = math.inf
     if not math.isfinite(timeout) or timeout <= 0:
         raise _JudgeFailure(f"params.judges[{index}].timeout must be a positive number")
     return timeout

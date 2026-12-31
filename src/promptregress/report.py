@@ -195,7 +195,7 @@ def format_text(
         f"mcnemar_c={comparison.mcnemar_c}",
         f"wilcoxon_p={_num(comparison.wilcoxon_p)}",
         f"ttest_p={_num(comparison.ttest_p)}",
-        f"cohens_dz={_fmt_stat(comparison.cohens_dz)}",
+        f"cohens_dz={_fmt_effect(comparison.cohens_dz)}",
         f"effect_size={comparison.effect_size_label}",
         f"wins={comparison.wins}",
         f"losses={comparison.losses}",
@@ -270,10 +270,10 @@ def render_markdown(
         f"| McNemar c (baseline fail, candidate pass) | {comparison.mcnemar_c} |",
         f"| Wilcoxon W | {_fmt_stat(comparison.wilcoxon_stat)} |",
         f"| Wilcoxon p-value | {_fmt_stat(comparison.wilcoxon_p)} |",
-        f"| Paired t | {_fmt_stat(comparison.ttest_stat)} |",
+        f"| Paired t | {_fmt_effect(comparison.ttest_stat)} |",
         f"| t degrees of freedom | {_fmt_stat(comparison.ttest_df)} |",
         f"| Paired t p-value | {_fmt_stat(comparison.ttest_p)} |",
-        f"| Cohen's dz | {_fmt_stat(comparison.cohens_dz)} |",
+        f"| Cohen's dz | {_fmt_effect(comparison.cohens_dz)} |",
         f"| Effect size | {comparison.effect_size_label} |",
         f"| Wins (candidate score higher) | {comparison.wins} |",
         f"| Losses (candidate score lower) | {comparison.losses} |",
@@ -382,10 +382,10 @@ def render_html(
         ),
         _html_stat_row("Wilcoxon W", _fmt_stat(comparison.wilcoxon_stat)),
         _html_stat_row("Wilcoxon p-value", _fmt_stat(comparison.wilcoxon_p)),
-        _html_stat_row("Paired t", _fmt_stat(comparison.ttest_stat)),
+        _html_stat_row("Paired t", _fmt_effect(comparison.ttest_stat)),
         _html_stat_row("t degrees of freedom", _fmt_stat(comparison.ttest_df)),
         _html_stat_row("Paired t p-value", _fmt_stat(comparison.ttest_p)),
-        _html_stat_row("Cohen's dz", _fmt_stat(comparison.cohens_dz)),
+        _html_stat_row("Cohen's dz", _fmt_effect(comparison.cohens_dz)),
         _html_stat_row("Effect size", comparison.effect_size_label),
         _html_stat_row("Wins (candidate score higher)", str(comparison.wins)),
         _html_stat_row("Losses (candidate score lower)", str(comparison.losses)),
@@ -1715,6 +1715,13 @@ def _fmt_stat(value: float) -> str:
             return "-inf"
         return "nan"
     return f"{value:.6f}"
+
+
+def _fmt_effect(value: float) -> str:
+    """Print a signed statistic so a nonzero value never reads as zero."""
+    if not math.isfinite(value):
+        return _fmt_stat(value)
+    return _fmt_vs_zero(value)
 
 
 def _json_number(value: float) -> float | None:

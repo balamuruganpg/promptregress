@@ -48,7 +48,7 @@ from promptregress._numeric import (
     is_finite_number,
     uses_decimal_spelling,
 )
-from promptregress.gate import _column_places, _fmt_at, _fmt_pair
+from promptregress.gate import _column_places, _decision_places, _fmt_at, _fmt_pair
 from promptregress.loading import _JSONFloat as _ReportFloat
 from promptregress.loading import loads_strict_json, strip_utf8_bom_text
 from promptregress.models import CaseResult, CostEstimate, RunResult
@@ -517,8 +517,27 @@ def format_irt(result: IRTResult) -> str:
             "| --- | ---: | ---: | --- |",
         ]
     )
+    # Each column keeps the digits that put every value on the same side of
+    # its flag threshold as the stored flag.
+    a_places = max(
+        (_decision_places(case.a, result.min_discrimination) for case in result.cases),
+        default=6,
+    )
+    b_places = max(
+        (
+            max(
+                _decision_places(case.b, result.hard_threshold),
+                _decision_places(case.b, result.easy_threshold),
+            )
+            for case in result.cases
+        ),
+        default=6,
+    )
     for case in result.cases:
-        lines.append(f"| {case.case_id} | {case.a:.6f} | {case.b:.6f} | {_flags(case)} |")
+        lines.append(
+            f"| {case.case_id} | {_fmt_at(case.a, a_places)} | "
+            f"{_fmt_at(case.b, b_places)} | {_flags(case)} |"
+        )
     if result.details:
         lines.extend(["", "details:"])
         lines.extend(f"- {note}" for note in result.details)

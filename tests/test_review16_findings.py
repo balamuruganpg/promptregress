@@ -43,9 +43,12 @@ def test_csv_midfile_bom_before_quoted_row_still_loads(tmp_path: Path) -> None:
     quotes, keep ``source_line`` on the record's last physical line.
     """
     path = tmp_path / "cases.csv"
-    path.write_bytes(b'id,input,reference\na,x,y\n\xef\xbb\xbf"b\nc",z,w\n')
+    # The quoted multi-line field is in column zero (``input`` first): a case
+    # id may not hold a line break (fix round 72).
+    path.write_bytes(b'input,id,reference\nx,a,y\n\xef\xbb\xbf"z\nq",b,w\n')
     suite = load_suite(path)
-    assert [(case.id, case.source_line) for case in suite.cases] == [("a", 2), ("b\nc", 4)]
+    assert [(case.id, case.source_line) for case in suite.cases] == [("a", 2), ("b", 4)]
+    assert suite.cases[1].input == "z\nq"
 
 
 def test_yaml_preserves_line_leading_feff_in_double_quoted_scalar(tmp_path: Path) -> None:
