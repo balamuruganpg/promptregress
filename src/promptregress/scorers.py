@@ -41,6 +41,9 @@ from fractions import Fraction
 from typing import Any, Literal, cast, overload
 
 from promptregress._numeric import (
+    MAX_DECIMAL_PLACES as _MAX_DECIMAL_PLACES,
+)
+from promptregress._numeric import (
     RadicalSum,
     binary_gap_float,
     cosine_products,
@@ -49,6 +52,9 @@ from promptregress._numeric import (
     is_finite_number,
     population_sd,
     sqrt_ratio,
+)
+from promptregress._numeric import (
+    too_many_places as _too_many_places,
 )
 from promptregress.models import AssertionSpec, Case
 from promptregress.providers import (
@@ -68,12 +74,6 @@ EXACT_KINDS: set[str] = set()
 
 EXACT_PASS_FLOOR = 0.999
 GRADED_MEAN_FLOOR = 0.5
-
-# A nonzero decimal with more decimal places than this is never turned into a
-# ``Fraction``. Its denominator would be ``10**places``, so a short reply such
-# as ``1e-99999999`` would take minutes to score. The bound is CPython's own
-# int/str digit limit.
-_MAX_DECIMAL_PLACES = 4300
 
 _WHITESPACE = re.compile(r"\s+")
 _NUMBER_RE = re.compile(r"[-+]?(?:\d+\.\d+|\d+\.|\.\d+|\d+)(?:[eE][-+]?\d+)?")
@@ -500,6 +500,10 @@ def _scorer_weight(kind: str, weights: Mapping[str, float | Decimal] | None) -> 
         raise ScoreError(f"Scorer weight for {kind!r} must be non-negative and finite") from exc
     if not math.isfinite(weight) or raw < 0:
         raise ScoreError(f"Scorer weight for {kind!r} must be non-negative and finite")
+    if isinstance(raw, Decimal) and _too_many_places(raw):
+        raise ScoreError(
+            f"Scorer weight for {kind!r} has more than {_MAX_DECIMAL_PLACES} decimal places"
+        )
     return raw
 
 
@@ -515,6 +519,10 @@ def _score_one(case: Case, output: str, assertion: AssertionSpec) -> _Score:
         weight_finite = False
     if not weight_finite or assertion.weight < 0:
         raise ScoreError(f"Case {case.id} assertion weight must be non-negative and finite")
+    if isinstance(assertion.weight, Decimal) and _too_many_places(assertion.weight):
+        raise ScoreError(
+            f"Case {case.id} assertion weight has more than {_MAX_DECIMAL_PLACES} decimal places"
+        )
     raw = scorer(output, case, assertion)
     try:
         value = float(raw)
@@ -762,12 +770,6 @@ def _schema_ok(instance: Any, schema: Any) -> bool:
             if not _schema_ok(item, item_schema):
                 return False
     return True
-
-
-def _too_many_places(number: Decimal) -> bool:
-    """True when ``number`` is nonzero and needs more than ``_MAX_DECIMAL_PLACES`` places."""
-    exponent = number.as_tuple().exponent
-    return isinstance(exponent, int) and -exponent > _MAX_DECIMAL_PLACES and not number.is_zero()
 
 
 def _expected_number(value: Any) -> Fraction:

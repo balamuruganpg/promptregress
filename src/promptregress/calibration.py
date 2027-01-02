@@ -38,12 +38,14 @@ from statistics import mean
 from typing import TypeVar
 
 from promptregress._numeric import (
+    MAX_DECIMAL_PLACES,
     aligned_decimals,
     binary_gap_float,
     decimal_from_json_number,
     decimal_spelling,
     exact_decimal_number,
     fraction_to_float,
+    too_many_places,
 )
 from promptregress.conformal import (
     ConformalResult,
@@ -163,7 +165,7 @@ class CalibrationExample:
 
 def pearson(left: Sequence[float | Decimal], right: Sequence[float | Decimal]) -> float | None:
     """Pearson correlation, or ``None`` if it is undefined."""
-    xs, ys = _pair(left, right, "scores")
+    xs, ys = _pair(left, right, "scores", bounded=True)
     n = len(xs)
     if n < 2:
         return None
@@ -275,7 +277,7 @@ def calibrate(
     split-conformal false-pass threshold on the judge scores against the
     gold bits ``human_score >= threshold``.
     """
-    judge, human = _pair(judge_scores, human_scores, "scores")
+    judge, human = _pair(judge_scores, human_scores, "scores", bounded=True)
     if not judge:
         raise ValueError("calibrate requires at least one pair of scores")
     judge = [_calibration_number(score) for score in judge]
@@ -705,11 +707,14 @@ def _pair(
     left: Sequence[_LeftScore],
     right: Sequence[_RightScore],
     label: str,
+    *,
+    bounded: bool = False,
 ) -> tuple[list[_LeftScore], list[_RightScore]]:
     if len(left) != len(right):
         raise ValueError(f"{label} must have the same length")
-    xs = [_finite(value, label) for value in left]
-    ys = [_finite(value, label) for value in right]
+    check = _exact_score if bounded else _finite
+    xs = [check(value, label) for value in left]
+    ys = [check(value, label) for value in right]
     return xs, ys
 
 
@@ -736,6 +741,15 @@ def _finite(value: _LeftScore, label: str) -> _LeftScore:
         raise ValueError(f"{label} must be a finite number") from exc
     if not finite:
         raise ValueError(f"{label} must be a finite number")
+    return value
+
+
+def _exact_score(value: _LeftScore, label: str) -> _LeftScore:
+    """A finite score whose exact fraction stays small enough to compute with."""
+    _finite(value, label)
+    if isinstance(value, Decimal) and too_many_places(value):
+        # Exact MAE and correlation would build a 10**places denominator.
+        raise ValueError(f"{label} has more than {MAX_DECIMAL_PLACES} decimal places")
     return value
 
 
@@ -853,7 +867,7 @@ def _example_from_payload(
             raise ValueError(f"{location}: id must be a string")
         example_id = payload["id"]
     try:
-        human_score = _finite(payload["human_score"], "human_score")
+        human_score = _exact_score(payload["human_score"], "human_score")
     except ValueError as exc:
         raise ValueError(f"{location}: {exc}") from exc
     return CalibrationExample(

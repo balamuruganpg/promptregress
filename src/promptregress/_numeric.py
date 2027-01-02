@@ -8,6 +8,12 @@ from fractions import Fraction
 
 _MEAN_LATENCY_PLACES = 1100
 
+# A nonzero decimal with more decimal places than this is never turned into a
+# ``Fraction``. Its denominator would be ``10**places``, so a ten-character
+# number such as ``1e-9999999`` would take minutes to read. The bound is
+# CPython's own int/str digit limit.
+MAX_DECIMAL_PLACES = 4300
+
 
 @dataclass(frozen=True)
 class RadicalSum:
@@ -33,6 +39,12 @@ def decimal_from_json_number(token: str) -> Decimal:
     if exponent and not significand.strip("-0."):
         return Decimal("-0" if significand.startswith("-") else "0")
     return Decimal(token)
+
+
+def too_many_places(number: Decimal) -> bool:
+    """True when ``number`` is nonzero and needs more than ``MAX_DECIMAL_PLACES`` places."""
+    exponent = number.as_tuple().exponent
+    return isinstance(exponent, int) and -exponent > MAX_DECIMAL_PLACES and not number.is_zero()
 
 
 def decimal_spelling(value: int | float | Decimal) -> Decimal:

@@ -17,7 +17,12 @@ from uuid import uuid4
 
 import yaml
 
-from promptregress._numeric import decimal_from_json_number, terminating_decimal
+from promptregress._numeric import (
+    MAX_DECIMAL_PLACES,
+    decimal_from_json_number,
+    terminating_decimal,
+    too_many_places,
+)
 from promptregress.models import AssertionSpec, Case, ScoringConfig, Suite
 
 
@@ -968,4 +973,7 @@ def _as_number(value: object, label: str) -> int | float | Decimal:
         raise SuiteError(f"{label} must be finite") from exc
     if not math.isfinite(number):
         raise SuiteError(f"{label} must be finite")
+    if isinstance(value, Decimal) and too_many_places(value):
+        # Exact weighting would build a 10**places denominator.
+        raise SuiteError(f"{label} has more than {MAX_DECIMAL_PLACES} decimal places")
     return value

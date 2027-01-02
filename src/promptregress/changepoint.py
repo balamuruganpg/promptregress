@@ -72,7 +72,12 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from promptregress._numeric import decimal_from_json_number, decimal_spelling
+from promptregress._numeric import (
+    MAX_DECIMAL_PLACES,
+    decimal_from_json_number,
+    decimal_spelling,
+    too_many_places,
+)
 from promptregress._numeric import format_fraction as _format_fraction
 from promptregress._numeric import sqrt_ratio as _sqrt_ratio
 from promptregress.gate import _fmt_pair, _fmt_vs_zero
@@ -450,9 +455,15 @@ def _score_of(record: Mapping[str, Any], record_index: int) -> int | float | Dec
         raise ValueError(f"{where}: mean_score is non-finite")
     if isinstance(raw, _JSONFloat):
         try:
-            return decimal_from_json_number(raw.source)
+            exact = decimal_from_json_number(raw.source)
         except InvalidOperation as exc:
             raise ValueError(f"{where}: mean_score must be a finite number") from exc
+        if too_many_places(exact):
+            # Exact integer units would need a 10**places denominator.
+            raise ValueError(
+                f"{where}: mean_score has more than {MAX_DECIMAL_PLACES} decimal places"
+            )
+        return exact
     return decimal_spelling(raw)
 
 

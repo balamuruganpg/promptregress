@@ -42,10 +42,12 @@ from pathlib import Path
 from typing import Any, Literal, overload
 
 from promptregress._numeric import (
+    MAX_DECIMAL_PLACES,
     SpellingGroup,
     decimal_from_json_number,
     decimal_spelling,
     is_finite_number,
+    too_many_places,
     uses_decimal_spelling,
 )
 from promptregress.gate import _column_places, _decision_places, _fmt_at, _fmt_pair
@@ -707,7 +709,7 @@ def _case_latency(value: object, label: str, *, binary64: bool = False) -> int |
     if isinstance(value, int) and not isinstance(value, bool):
         return value
     if isinstance(value, Decimal) and value.is_finite():
-        return value
+        return _bounded_places(value, label)
     return _require_finite(value, label)
 
 
@@ -730,6 +732,8 @@ def _parse_cost(raw: object, label: str) -> CostEstimate | None:
                 exact_usd = Decimal(usd_raw)
         except InvalidOperation as exc:
             raise ValueError(f"{label}: cost.usd must be a finite number") from exc
+        if exact_usd is not None and exact_usd.is_finite():
+            _bounded_places(exact_usd, f"{label}: cost.usd")
         if exact_usd is None:
             usd = _require_finite(usd_raw, f"{label}: cost.usd")
         elif not exact_usd.is_finite():
@@ -916,7 +920,7 @@ def _report_score(
         if not math.isfinite(rounded):
             raise ValueError(f"{label} must be a finite number")
         if preserve_fractional:
-            return value
+            return _bounded_places(value, label)
         if rounded == floor and value < Decimal(str(floor)):
             return math.nextafter(rounded, -math.inf)
         if value != rounded and value == value.to_integral_value():
@@ -935,7 +939,7 @@ def _report_score(
             if exact == exact.to_integral_value():
                 return int(exact)
             if preserve_fractional:
-                return exact
+                return _bounded_places(exact, label)
     return rounded
 
 
@@ -959,6 +963,17 @@ def _component_number(value: int | float | Decimal) -> float | Decimal:
                 return exact
         return float(value)
     return value
+
+
+def _bounded_places(number: Decimal, label: str) -> Decimal:
+    """Refuse a decimal whose exact fraction needs a ``10**places`` denominator.
+
+    ``1e-9999999`` is ten characters, but exact score and latency arithmetic
+    on it takes minutes. Round 73 applies the same bound to model replies.
+    """
+    if too_many_places(number):
+        raise ValueError(f"{label} has more than {MAX_DECIMAL_PLACES} decimal places")
+    return number
 
 
 def _check_int(value: int, label: str) -> None:
