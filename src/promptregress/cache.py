@@ -100,10 +100,11 @@ class ResponseCache:
                 return None
             try:
                 # A repeated key (DuplicateJSONKeyError, a ValueError) is a
-                # miss: last-wins could swap the cached ``response``.
+                # miss: last-wins could swap the cached ``response``. A
+                # document nested past the recursion limit is a miss too.
                 data = loads_strict_json(path.read_text(encoding="utf-8"))
                 response = data["response"]
-            except (OSError, ValueError, KeyError, TypeError):
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 self.misses += 1
                 return None
             if not isinstance(data, dict) or not isinstance(response, str):

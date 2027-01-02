@@ -1235,7 +1235,9 @@ def _read_json_value(path: str | Path) -> object | None:
     try:
         text = strip_utf8_bom_text(Path(path).read_text(encoding="utf-8-sig"))
         value: object = json.loads(text)
-    except (OSError, UnicodeError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError):
+        # Too deep to decode is invalid JSON here too; the suite linter then
+        # reports it as ``document is too deeply nested``.
         return None
     return value
 

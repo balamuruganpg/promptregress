@@ -625,7 +625,10 @@ def _loads_rfc8259(text: str, *, exact_numbers: bool = False) -> Any:
     claim JSON validity must not treat them as success. An integer past the
     configured digit limit raises ``ValueError`` rather than
     ``JSONDecodeError``; that is turned into ``JSONDecodeError`` so callers
-    score 0 instead of aborting the run.
+    score 0 instead of aborting the run. A value nested past the
+    interpreter's recursion limit (RFC 8259 section 9 lets a parser limit
+    depth) is a ``JSONDecodeError`` too, instead of a ``RecursionError``
+    that ends the run.
     """
 
     def reject_nonfinite(token: str) -> None:
@@ -639,6 +642,8 @@ def _loads_rfc8259(text: str, *, exact_numbers: bool = False) -> Any:
         )
     except json.JSONDecodeError:
         raise
+    except RecursionError as exc:
+        raise json.JSONDecodeError("document is too deeply nested", text, 0) from exc
     except (ValueError, InvalidOperation) as exc:
         raise json.JSONDecodeError(str(exc), text, 0) from exc
 
@@ -648,7 +653,8 @@ def json_valid(output: str, case: Case, assertion: AssertionSpec) -> float:
     """1.0 when the stripped output parses as one RFC 8259 JSON value.
 
     ``NaN``, ``Infinity``, and ``-Infinity`` are rejected even though
-    CPython's ``json.loads`` accepts them by default.
+    CPython's ``json.loads`` accepts them by default. A value nested past
+    the interpreter's recursion limit scores 0.0.
     """
     try:
         _loads_rfc8259(output.strip())
@@ -1106,9 +1112,10 @@ def _json_score(text: str) -> tuple[bool, float | Decimal | None]:
             return False, None
         try:
             payload, end = decoder.raw_decode(text, start)
-        except ValueError:
+        except (ValueError, RecursionError):
             # JSONDecodeError is a ValueError. An integer past the digit
-            # limit is a bare ValueError. Both mean this '{' is not a
+            # limit is a bare ValueError, and nesting past the recursion
+            # limit is a RecursionError. Each means this '{' is not a
             # usable object; keep scanning so a later score can still win.
             index = start + 1
             continue
@@ -1130,8 +1137,46 @@ def _parse_judge_score(text: str) -> float | Decimal:
     not replaced by a later label. Values outside ``[0, 1]`` are rejected.
     A label number glued to ``/`` or ``%`` (``Score: 1/5``, ``Score: 0.5%``)
     is not a bare score.
+
+    When the fenced body holds no score at all, two more readings are tried
+    in order: the lines before the first closing fence (```` ```\\n0.8\\n``` ````
+    followed by prose), then the reply with only its outer backticks removed
+    (a one-line fence such as ```` ```{"score": 0.8}``` ````, or a score
+    written on a fence line). A reply that already parsed is not read again.
     """
     stripped = _strip_fences(text.strip())
+    readings = (stripped, _first_fence_body(text), text.strip().strip("`").strip())
+    tried: set[str] = set()
+    for reading in readings:
+        if reading in tried:
+            continue
+        tried.add(reading)
+        score = _reply_score(reading)
+        if score is not None:
+            return score
+    excerpt = _excerpt(stripped or readings[-1])
+    raise ValueError(f"could not parse a 0-1 score from judge output: {excerpt!r}")
+
+
+def _first_fence_body(text: str) -> str:
+    """Lines between the opening fence and the first closing fence."""
+    stripped = text.strip()
+    if not stripped.startswith("```"):
+        return stripped
+    body: list[str] = []
+    for line in stripped.splitlines()[1:]:
+        if line.strip().startswith("```"):
+            break
+        body.append(line)
+    return "\n".join(body).strip()
+
+
+def _reply_score(stripped: str) -> float | Decimal | None:
+    """The score in one candidate text, or ``None`` when it holds no score.
+
+    A score that is present but unusable (outside ``[0, 1]``, ``1/5``)
+    raises ``ValueError``.
+    """
     if _PLAIN_NUMBER.fullmatch(stripped):
         return _bare_unit_score(stripped)
     found, score = _json_score(stripped)
@@ -1146,8 +1191,7 @@ def _parse_judge_score(text: str) -> float | Decimal:
         if tail.startswith(("/", "%")):
             raise ValueError(f"score {token}{tail[0]} is not a bare number in [0, 1]")
         return _bare_unit_score(token)
-    excerpt = _excerpt(stripped)
-    raise ValueError(f"could not parse a 0-1 score from judge output: {excerpt!r}")
+    return None
 
 
 def _bare_unit_score(token: str) -> float | Decimal:
@@ -1313,7 +1357,8 @@ def _parse_judge_spec(
     assertion: AssertionSpec,
 ) -> _JudgeSpec:
     kind = item.get("provider")
-    if kind not in {"mock", "echo", "openai"}:
+    # A list or object is unhashable, so test the type before the set lookup.
+    if not isinstance(kind, str) or kind not in {"mock", "echo", "openai"}:
         raise _JudgeFailure(f"params.judges[{index}].provider must be 'mock', 'echo', or 'openai'")
     model = item.get("model")
     if model is not None and not isinstance(model, str):

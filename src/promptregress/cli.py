@@ -2622,7 +2622,10 @@ def _build_provider(args: argparse.Namespace) -> Provider:
 def _parse_mock_rules(raw: str | None) -> list[tuple[str, str | tuple[str, ...]]]:
     if raw is None or raw == "":
         return []
-    data = json.loads(raw)
+    try:
+        data = json.loads(raw)
+    except RecursionError as exc:
+        raise ValueError("--mock-rules: invalid JSON: document is too deeply nested") from exc
     if not isinstance(data, list):
         raise ValueError("--mock-rules must be a JSON list of [needle, response] pairs")
     rules: list[tuple[str, str | tuple[str, ...]]] = []

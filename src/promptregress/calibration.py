@@ -423,6 +423,10 @@ def load_calibration_jsonl(path: str | Path) -> list[CalibrationExample]:
             payload = loads_strict_json(raw, parse_float=decimal_from_json_number)
         except json.JSONDecodeError as exc:
             raise ValueError(f"{path}:{line_number}: invalid JSON: {exc.msg}") from exc
+        except RecursionError as exc:
+            raise ValueError(
+                f"{path}:{line_number}: invalid JSON: document is too deeply nested"
+            ) from exc
         except DuplicateJSONKeyError as exc:
             # Last-wins would silently swap a ``human_score`` and move
             # kappa / MAE / the conformal cut; suite and history JSONL

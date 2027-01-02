@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- An `llm_judge` judge entry whose `provider` is a list or object is recorded on the case as `params.judges[0].provider must be 'mock', 'echo', or 'openai'` (score 0). Before, `validate` passed it and `run` exited 1 with `TypeError: unhashable type` and wrote no report. A judge reply in a one-line code fence (such as ```` ```{"score": 0.9}``` ````) now keeps its score; before, fence stripping dropped the whole first line and the score was recorded as unparseable.
+- JSON nested past Python's recursion limit (about 10,000 levels, or 20 KB of brackets) is bad input instead of a `RecursionError` traceback (exit 1). The suite, report, history, pricing and matrix readers already treated it that way. Now the rest do too:
+  - A model reply scored by `json_valid`, `json_schema` or `trace_match` scores 0.0. Before, one such reply ended `run` and no report was written.
+  - A judge reply treats that object as unreadable, as it treats any malformed object. A later `{"score": …}` in the same reply still counts. Otherwise the judge failure is recorded on the case (score 0).
+  - A cache entry nested too deeply is a miss, and the fresh response replaces it.
+  - `audit` reports the file as `Malformed JSON in <file>: document is too deeply nested` (exit 1). `calibrate` exits 2 with `labels.jsonl:2: invalid JSON: document is too deeply nested`. `--mock-rules` exits 2 with `--mock-rules: invalid JSON: document is too deeply nested`.
 - A ten-character number such as `1e-9999999` in an input file no longer stalls a command for minutes. The same 4300-place bound now covers the inputs that keep an exact value:
   - Suite assertion `weight` and `scoring.weights` (JSON and YAML): a load error, so `validate` exits 1 (`Case c1 assertion 1 weight has more than 4300 decimal places`). Before, `validate` passed and `run` hung. Weights passed from Python are a `ScoreError`.
   - Saved run, comparison and stored-baseline reports: a case `score`, `latency_ms` or `cost.usd` with that many places is a named input error (exit 2, `<file>: results[0].score has more than 4300 decimal places`). Before, `compare --baseline-name`, `flaky`, `baseline list`, `risk`, `audit`, `select`, `bayes`, `power --from-report` and `pareto` hung. `irt` uses the same reader and reports the same error.
